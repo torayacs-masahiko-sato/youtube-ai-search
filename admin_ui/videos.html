@@ -609,6 +609,12 @@
         var r = await fetch('/search?query=' + encodeURIComponent(q) + '&offset=0&limit=50&paged=1&language=' + encodeURIComponent(lang));
         if (!r.ok) throw new Error('HTTP ' + r.status);
         var d = await r.json();
+        if (d.preparing) {
+          // 検索用データの計算中は結果が空で返るため、「ヒットしない」と誤って表示しない
+          box.className = 'pv-res info';
+          box.textContent = '⏳ 検索用データを準備中のため、テストできません。しばらくしてからもう一度お試しください。';
+          return;
+        }
         var items = d.items || [];
         var vid = videoIdOf(v);
         var pos = -1;
@@ -621,13 +627,13 @@
           box.className = 'pv-res ok';
           box.innerHTML = '✅ ヒットしました：<b>' + (pos + 1) + '位</b> / ' + total + '件中'
             + (it.score != null ? '<br>総合スコア ' + Number(it.score).toFixed(3)
-               + '（意味 ' + Number(it.semantic_score || 0).toFixed(3) + ' / タイトル一致 ' + Number(it.title_score || 0).toFixed(3) + '）' : '');
+               + '（意味の近さ ' + Number(it.semantic_score || 0).toFixed(3) + ' / 語句の一致 ' + Number(it.title_score || 0).toFixed(3) + '）' : '');
         } else {
           box.className = 'pv-res ng';
           box.innerHTML = (total > items.length
               ? '❌ 上位' + items.length + '件以内には入りませんでした（全' + total + '件ヒット）。<br>'
               : '❌ この動画はヒットしませんでした（他の動画 ' + total + '件がヒット）。<br>')
-            + '<span style="font-size:12px">タイトル・説明文にキーワードを足す／同義語を登録する と出やすくなります。</span>';
+            + '<span style="font-size:12px">この動画のキーワードに検索した言葉を足す／同義語を登録する と出やすくなります。</span>';
         }
         if (items.length) {
           box.innerHTML += '<div style="margin-top:8px;font-size:12px;color:#374151">上位3件: '
