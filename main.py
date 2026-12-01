@@ -63,6 +63,10 @@ TITLE_WEIGHT = 0.4     # タイトル一致の重み（デフォルト: 40%）
 # 閾値未満でも検索結果に含める（質問・回答・手順・キーワードへの直接一致を優先）
 FAQ_KEYWORD_MATCH_MIN_SCORE = 0.3
 
+# 動画検索: タイトル・説明文・キーワード・文字起こしに検索語がそのまま含まれる時の一致度
+# （タイトル完全一致=1.0 と、語の一部だけの一致の間）
+TEXT_EXACT_MATCH_SCORE = 0.7
+
 # 動画transcriptのチャンク分割設定
 # 使用モデル(paraphrase-multilingual-MiniLM-L12-v2)の最大シーケンス長は128トークン。
 # 日本語は概ね1トークン=1〜1.5文字のため、安全マージンを見て1チャンクを180文字以内に収める。
@@ -276,7 +280,15 @@ class AppState:
                 chunk_map.append(v_idx)
 
         embeddings = self._encode_with_chunk_cache(corpus) if corpus else None
-        index = build_optimized_index(embeddings) if embeddings is not None and len(embeddings) > 0 else None
+        # 動画は全チャンクを正確に比べる索引（IndexFlatIP）にする。
+        # 1000チャンクを超えると使っていた近似索引（IVF）は全体の約1割しか調べず、
+        # タイトルやキーワードが一致する動画でも候補に入らないことがあったため。
+        # 1万チャンク程度なら全件比較でも数ミリ秒で終わる。
+        if embeddings is not None and len(embeddings) > 0:
+            index = faiss.IndexFlatIP(embeddings.shape[1])
+            index.add(embeddings)
+        else:
+            index = None
 
         # まとめて差し替え（検索は video_snapshot を1回読むだけなので、新旧が混ざらない）
         self.video_snapshot = (videos, chunk_map, index)
@@ -1222,6 +1234,26 @@ async def health_check():
 # å‹•ç”»æ¤œç´¢ã‚¨ãƒ³ãƒ‰ãƒã‚¤ãƒ³ãƒˆ
 # ============================================
 
+def _video_contains(query: str, video: Dict[str, Any]) -> bool:
+    """検索語（空白区切りなら全部の語）が、動画のタイトル・説明文・キーワード・文字起こしの
+    どこかにそのまま含まれるか（語ごとに別の場所でもよい）。
+    1文字の語は、ほとんどの動画に含まれてしまうので判定に使わない。"""
+    words = [re.sub(r"\s+", "", w) for w in normalize_text(query).split() if len(w) >= 2]
+    if not words:
+        return False
+    kws = video.get("keywords") or []
+    parts = [video.get("title"), video.get("description"),
+             " ".join(k for k in kws if isinstance(k, str)) if isinstance(kws, list) else "", video.get("transcript")]
+    text = _normalized_transcript("\x1f".join(p for p in parts if isinstance(p, str) and p))
+    return all(w in text for w in words)
+
+@lru_cache(maxsize=4096)
+def _normalized_transcript(transcript: str) -> str:
+    # 文字起こしの正規化は検索のたびに行うと重いので、同じ文字起こしは結果を使い回す。
+    # 自動字幕は語の途中に空白が入ることがある（「カット 速度」）ため、空白は取り除いて比べる。
+    # normalize_text は使わない（長い文字起こしで、検索語用のキャッシュを押し出さないため）
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", transcript).lower())
+
 def video_search_core(query: str, language: Optional[str], config: Dict[str, Any], offset_limit: int = MAX_PAGE_LIMIT,
                       include_rejected: bool = False, verbose: bool = True) -> List[Dict[str, Any]]:
     """動画検索の本体（並び順まで確定した全件を返す）。/search と精度計測の両方から使う。
@@ -1244,7 +1276,9 @@ def video_search_core(query: str, language: Optional[str], config: Dict[str, Any
     total_chunks = len(chunk_map)
     if video_index is None or total_chunks == 0:
         return []
-    k = min(max((offset_limit + 100) * 10, 500), total_chunks)
+    # 全チャンクを対象にする。上位の一部だけに絞ると、意味の近さでは候補に入らない動画が
+    # タイトル・キーワード・文字起こしの一致を判定される前に落ちてしまうため。
+    k = total_chunks
     distances, indices = video_index.search(query_embedding, k)
 
     semantic_weight = config.get("semantic_weight", SEMANTIC_WEIGHT)
@@ -1266,7 +1300,7 @@ def video_search_core(query: str, language: Optional[str], config: Dict[str, Any
         if not (0 <= v_idx < len(videos)):
             continue
         video = videos[v_idx].copy()
-        video_lang = video.get("language", "ja")
+        video_lang = video.get("language") or "ja"   # 言語未設定（空欄）は日本語として扱う（マニュアル記載の仕様どおり）
         if language != "all" and video_lang != language:
             continue
         # キーワード一致度: タイトル＋キーワード（キーワードが無い動画は従来どおりタイトルだけ）
@@ -1274,12 +1308,21 @@ def video_search_core(query: str, language: Optional[str], config: Dict[str, Any
         kw_text = " ".join(k for k in kws if isinstance(k, str)) if isinstance(kws, list) else ""
         title_bonus = keyword_match_score(query, (video.get("title", "") or "") + (" " + kw_text if kw_text else ""), use_ja)
         kw_only = keyword_match_score(query, kw_text, use_ja) if kw_text else 0.0
+        # タイトル・説明文・キーワード・文字起こしのどこかに検索語がそのまま含まれる動画は、
+        # 一致度を TEXT_EXACT_MATCH_SCORE（0.7）まで引き上げる。
+        # タイトルに完全一致（1.0）よりは下、語の一部だけが一致する動画よりは上に並べるため
+        exact_hit = _video_contains(query, video)
+        if exact_hit:
+            title_bonus = max(title_bonus, TEXT_EXACT_MATCH_SCORE)
         hybrid_score = semantic_for_ranking(semantic_score, config) * semantic_weight + title_bonus * title_weight
         video["score"] = hybrid_score
         video["semantic_score"] = semantic_score
         video["title_score"] = title_bonus
-        # 閾値チェック（セマンティックスコアで判定）。キーワードとよく一致した動画は、FAQと同じく閾値未満でも表示する
-        passed = semantic_score >= threshold or kw_only >= FAQ_KEYWORD_MATCH_MIN_SCORE
+        # 閾値チェック（セマンティックスコアで判定）。次の動画は閾値未満でも表示する
+        #  - キーワードと検索語がよく一致する（FAQのキーワードと同じ扱い）
+        #  - タイトル・説明文・キーワード・文字起こしのどこかに検索語がそのまま含まれる
+        #    （語の一部だけの一致では通さない。通すと無関係な動画まで大量に出るため）
+        passed = semantic_score >= threshold or kw_only >= FAQ_KEYWORD_MATCH_MIN_SCORE or exact_hit
         if passed:
             results.append(video)
         elif include_rejected:
