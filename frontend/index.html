@@ -1209,6 +1209,9 @@
 
     // Enterキーで即座に検索
     input.addEventListener('keydown', function(e) {
+      // 日本語入力の「変換を確定するEnter」は検索の確定として扱わない（入力途中の言葉を数えないため）。
+      // Chrome・Edge・Firefox は isComposing=true、Safari は変換確定後に keyCode=229 で届く
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         clearTimeout(debounceTimer);
@@ -1605,6 +1608,7 @@
   // なぜ「落ち着いてから」送るか: 入力のたびに検索が走るため（300msデバウンス）、
   // 打鍵ごとに記録すると「あ」「あい」…のような途中経過が大量に混ざる。
   // 入力が2秒止まる / Enterを押す / 結果をクリックする / ページを離れる のいずれかで1回だけ送る。
+  // 結果が出てから2秒以内に次の検索が始まった場合は、前の検索は送らない（入力途中とみなす）。
   var SEARCH_SETTLE_MS = 2000;
   var currentSearch = null;
 
@@ -1619,7 +1623,13 @@
   }
 
   function beginSearch(q) {
-    flushSearchEvent();   // 前の検索がまだ未送信なら先に確定させる
+    // 前の検索がまだ未送信＝結果が出てから2秒以内（または結果が出る前）に次の検索が始まった、ということ。
+    // 入力途中の言葉（例:「プリンタ」→「プリンタ 印刷できない」）を数えないよう、送らずに捨てる。
+    // ※ Enter・クリック・2秒経過・ページ離脱で確定済みの検索は、すでに送信済みなので影響しない。
+    if (currentSearch && !currentSearch.sent) {
+      clearTimeout(currentSearch.timer);
+      currentSearch.sent = true;   // 後から届いた結果・タイマーで送られないようにする
+    }
     currentSearch = { sid: newSid(), query: q, faq: null, video: 0, ready: false, sent: false,
                       clicked: {}, timer: null };
     return currentSearch.sid;
