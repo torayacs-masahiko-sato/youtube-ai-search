@@ -138,6 +138,17 @@
     .form-input:focus, .form-textarea:focus, .form-select:focus { border-color: var(--brand); }
     .form-textarea { resize: vertical; min-height: 100px; }
     .form-hint { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
+    .form-hint.ng { color: #b91c1c; }
+    .kw-row { display: flex; gap: 8px; align-items: stretch; }
+    .kw-row textarea { flex: 1; min-height: 56px; }
+    .kw-row .btn { white-space: nowrap; }
+    /* 「参考になった／ならなかった」の件数 */
+    .fb-pill { display: inline-flex; gap: 8px; font-size: 12px; white-space: nowrap; }
+    .fb-pill .up { color: #0b5cad; font-weight: 700; }
+    .fb-pill .down { color: #b91c1c; font-weight: 700; }
+    .fb-none { color: var(--text-muted); font-size: 12px; }
+    .fb-stat { background: #f3f6fb; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font-size: 13px; line-height: 1.7; }
+    .fb-stat b { font-size: 15px; }
 
     .toast {
       position: fixed; bottom: 24px; right: 24px; padding: 12px 20px;
@@ -298,6 +309,7 @@
           </button>
         </div>
       </div>
+      <button class="btn btn-outline" id="kwBulkBtn" onclick="generateFaqKeywordsBulk()" title="キーワードが無いFAQすべてに、キーワードを自動で作成します">🏷️ キーワード一括作成（未作成 <span id="kwMissingCount">0</span>件）</button>
       <button class="btn btn-outline" onclick="openImportModal()">📤 インポート</button>
       <button class="btn btn-danger" onclick="confirmDeleteAll()">🗑️ 一括削除</button>
       <button class="btn btn-primary" onclick="openCreateModal()">＋ 新規作成</button>
@@ -312,6 +324,7 @@
             <th>カテゴリ</th>
             <th style="width:80px;">言語</th>
             <th>質問</th>
+            <th style="width:120px;" title="お客様画面の「参考になった／参考にならなかった」の件数">評価</th>
             <th style="width:140px;">操作</th>
           </tr>
         </thead>
@@ -340,6 +353,7 @@
         <button class="modal-close" onclick="closeModal()">✕</button>
       </div>
       <div class="modal-body">
+        <div class="fb-stat" id="fbStat" style="display:none"></div>
         <div class="form-group">
           <label class="form-label">ID</label>
           <input type="text" id="fieldId" class="form-input" placeholder="自動採番されます（空欄でOK）" />
@@ -376,8 +390,12 @@
           <div class="form-hint">手順の下部に表示されます</div>
         </div>
         <div class="form-group">
-          <label class="form-label">キーワード（カンマ区切り）</label>
-          <input type="text" id="fieldKeywords" class="form-input" placeholder="キーワード1, キーワード2" />
+          <label class="form-label" for="fieldKeywords">キーワード（「,」か「、」で区切る）</label>
+          <div class="kw-row">
+            <textarea id="fieldKeywords" class="form-textarea" rows="2" placeholder="キーワード1, キーワード2"></textarea>
+            <button type="button" class="btn btn-outline" id="kwGenBtn" onclick="generateFaqKeywordsForEdit()">🏷️ 自動生成</button>
+          </div>
+          <div class="form-hint" id="kwHint" aria-live="polite"></div>
         </div>
       </div>
       <div class="modal-footer">
@@ -489,6 +507,8 @@
         .then(function(data) {
           allItems = data.items || [];
           renderTable(allItems);
+          updateKwMissing();
+          loadFeedback();
           document.getElementById('loadingArea').style.display = 'none';
           document.getElementById('faqTable').style.display = '';
         })
@@ -501,7 +521,7 @@
       var tbody = document.getElementById('faqTbody');
       tbody.innerHTML = '';
       if (items.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:32px;color:#6b7280;">FAQがありません。</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:32px;color:#6b7280;">FAQがありません。</td></tr>';
         return;
       }
       items.forEach(function(item) {
@@ -522,6 +542,7 @@
           '<td><span class="badge badge-brand">' + esc(item.category || '') + '</span></td>' +
           '<td>' + langBadge + '</td>' +
           '<td style="max-width:400px;">' + esc(item.question || '') + '</td>' +
+          '<td>' + fbCell(item.id) + '</td>' +
           '<td><div class="action-btns">' +
             '<button class="btn btn-outline btn-sm" onclick="previewById(\'' + esc(item.id) + '\')" title="お客様画面での見え方">👁</button>' +
             '<button class="btn btn-outline btn-sm" onclick="openEditModal(\'' + esc(item.id) + '\')">編集</button>' +
@@ -529,6 +550,106 @@
           '</div></td>';
         tbody.appendChild(tr);
       });
+    }
+
+    /* ---- お客様の評価（参考になった／ならなかった） ---- */
+    var fbSummary = {};
+    function loadFeedback() {
+      fetch('/admin/api/feedback/summary', { headers: getHeaders() })
+        .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function(d) { fbSummary = d.faq || {}; filterFaq(); })
+        .catch(function(e) { console.warn('feedback summary:', e); });   // 評価が読めなくても一覧は使える
+    }
+    function fbCell(id) {
+      var c = fbSummary[id];
+      if (!c || !(c.up + c.down)) return '<span class="fb-none">—</span>';
+      return '<span class="fb-pill" title="参考になった ' + c.up + '件 / 参考にならなかった ' + c.down + '件">'
+        + '<span class="up">👍 ' + c.up + '</span><span class="down">👎 ' + c.down + '</span></span>';
+    }
+    function showFbStat(id) {
+      var el = document.getElementById('fbStat'), c = fbSummary[id];
+      el.style.display = '';
+      if (!c || !(c.up + c.down)) { el.innerHTML = 'お客様の評価：まだ回答はありません'; return; }
+      var rate = Math.round(c.up / (c.up + c.down) * 100);
+      el.innerHTML = 'お客様の評価：👍 参考になった <b>' + c.up + '</b>件 ／ 👎 参考にならなかった <b>' + c.down + '</b>件'
+        + '（参考になった率 ' + rate + '%）'
+        + (c.down >= 3 && rate < 50 ? '<br><span style="color:#b91c1c">「参考にならなかった」が多めです。回答や手順の見直しをおすすめします。</span>' : '');
+    }
+
+    /* ---- キーワード ---- */
+    var KW_HINT_DEFAULT = '「自動生成」を押すと、質問・回答・手順・ヒントから作成します（「保存」を押すまで反映されません）。';
+    function setKwHint(msg, ng) {
+      var el = document.getElementById('kwHint');
+      el.textContent = msg || KW_HINT_DEFAULT;
+      el.className = 'form-hint' + (ng ? ' ng' : '');
+    }
+    function parseKeywords(text) {
+      var seen = {}, out = [];
+      String(text || '').split(/[,、，\n]/).forEach(function(x) {
+        var k = x.trim(), key = k.toLowerCase();
+        if (k && !seen[key]) { seen[key] = true; out.push(k); }
+      });
+      return out;
+    }
+    function kwEmpty(item) {
+      var k = item && item.keywords;
+      return !(Array.isArray(k) ? parseKeywords(k.join(',')) : parseKeywords(typeof k === 'string' ? k : '')).length;
+    }
+    function updateKwMissing() {
+      document.getElementById('kwMissingCount').textContent = allItems.filter(kwEmpty).length;
+    }
+    async function generateFaqKeywordsForEdit() {
+      var input = document.getElementById('fieldKeywords');
+      if (input.value.trim() && !confirm('入力済みのキーワードを、自動生成したものに置き換えますか？')) return;
+      var btn = document.getElementById('kwGenBtn');
+      btn.disabled = true; btn.textContent = '生成中…';
+      setKwHint('キーワードを作成しています。初回は全FAQを解析するため、数十秒かかることがあります。', false);
+      try {
+        // 画面で編集中の内容から作る
+        var item = {
+          id: editingId || document.getElementById('fieldId').value.trim(),
+          language: document.getElementById('fieldLanguage').value || 'ja',
+          question: document.getElementById('fieldQuestion').value,
+          answer: document.getElementById('fieldAnswer').value,
+          steps: document.getElementById('fieldSteps').value.split('\n'),
+          note: document.getElementById('fieldNote').value
+        };
+        if (!item.question.trim() && !item.answer.trim()) { setKwHint('先に質問か回答を入力してください。', true); return; }
+        var r = await fetch('/admin/api/faq/generate-keywords', { method: 'POST', headers: getHeaders(), body: JSON.stringify({ items: [item] }) });
+        if (r.status === 401) { window.location.href = '/admin'; return; }
+        if (!r.ok) { var dt = ''; try { dt = (await r.json()).detail || ''; } catch (e) {} throw new Error(dt || ('HTTP ' + r.status)); }
+        var res = await r.json(), kws = (res.keywords && res.keywords[0]) || [];
+        if (!kws.length) { setKwHint('キーワードを作れませんでした（手がかりになる語がありません）。手入力してください。', true); return; }
+        input.value = kws.join(', ');
+        setKwHint(kws.length + '個のキーワードを作成しました（' + res.method + '）。不要な語は消し、足りない語は追加してから「保存」を押してください。', false);
+      } catch (e) {
+        setKwHint('キーワードの生成に失敗しました: ' + e.message, true);
+      } finally {
+        btn.disabled = false; btn.textContent = '🏷️ 自動生成';
+      }
+    }
+    async function generateFaqKeywordsBulk() {
+      var n = allItems.filter(kwEmpty).length;
+      if (!n) { alert('すべてのFAQにキーワードがあります。\n作り直す場合は、各FAQの「編集」→「🏷️ 自動生成」を使ってください。'); return; }
+      if (!confirm('キーワードが無い ' + n + ' 件のFAQに、キーワードを自動で作成して保存します。\n'
+        + '（キーワードがある ' + (allItems.length - n) + ' 件は変更しません）\n\n作成されたキーワードは、あとで各FAQの編集画面で確認・修正できます。\n実行しますか？')) return;
+      var btn = document.getElementById('kwBulkBtn'), label = btn.innerHTML;
+      btn.disabled = true; btn.textContent = '🏷️ 作成中…（' + n + '件）';
+      try {
+        var r = await fetch('/admin/api/faq/generate-keywords/missing', { method: 'POST', headers: getHeaders() });
+        if (r.status === 401) { window.location.href = '/admin'; return; }
+        var res = await r.json().catch(function() { return {}; });
+        if (!r.ok) throw new Error(res.detail || ('HTTP ' + r.status));
+        var empty = (res.target || 0) - (res.generated || 0);
+        alert('キーワードを作成しました: ' + (res.generated || 0) + ' 件' + (res.method ? '（' + res.method + '）' : '')
+          + (empty ? '\n作成できなかったFAQ: ' + empty + ' 件（手がかりになる語が無いため。編集画面から手入力してください）' : '')
+          + '\n検索には数秒〜数十秒で反映されます。');
+      } catch (e) {
+        alert('キーワードの一括作成に失敗しました: ' + e.message + '\nデータは変更されていません。');
+      } finally {
+        btn.disabled = false; btn.innerHTML = label;
+        loadFaq();
+      }
     }
 
     function filterFaq() {
@@ -712,6 +833,8 @@
       document.getElementById('fieldSteps').value = '';
       document.getElementById('fieldNote').value = '';
       document.getElementById('fieldKeywords').value = '';
+      setKwHint('', false);
+      document.getElementById('fbStat').style.display = 'none';
       document.getElementById('editModal').classList.add('active');
       document.body.style.overflow = 'hidden';
     }
@@ -731,6 +854,8 @@
       document.getElementById('fieldSteps').value = (item.steps || []).join('\n');
       document.getElementById('fieldNote').value = item.note || '';
       document.getElementById('fieldKeywords').value = (item.keywords || []).join(', ');
+      setKwHint('', false);
+      showFbStat(item.id);
       document.getElementById('editModal').classList.add('active');
       document.body.style.overflow = 'hidden';
     }
@@ -750,7 +875,7 @@
       var steps = stepsRaw.split('\n').map(function(s) { return s.trim(); }).filter(Boolean);
       var note = document.getElementById('fieldNote').value.trim();
       var kwRaw = document.getElementById('fieldKeywords').value;
-      var keywords = kwRaw.split(',').map(function(k) { return k.trim(); }).filter(Boolean);
+      var keywords = parseKeywords(kwRaw);
 
       if (!question) { showToast('質問は必須です', 'error'); return; }
       if (!language) { showToast('言語を選択してください', 'error'); return; }
@@ -1008,7 +1133,8 @@
       return;
     }
 
-    if (confirm(faqCount + '件のFAQをインポートします。\n既存のFAQと同じIDの場合は更新されます。\nよろしいですか？')) {
+    if (confirm(faqCount + '件のFAQをインポートします。\n既存のFAQと同じIDの場合は更新されます。\n'
+        + 'キーワードが無いFAQは、キーワードを自動で作成します（既存のFAQにキーワードがある場合はそれを引き継ぎます）。\nよろしいですか？')) {
       importFAQs(data);
     }
   }
@@ -1046,8 +1172,12 @@
         updateProgress(100, '完了しました');
         setTimeout(function() {
           hideProgress();
-          showToast('インポート完了: 新規' + result.added + '件, 更新' + result.updated + '件', 'success');
-          loadFaqs();
+          showToast('インポート完了: 新規' + result.added + '件, 更新' + result.updated + '件'
+            + (result.keywords_generated ? ', キーワード自動生成' + result.keywords_generated + '件' : ''), 'success');
+          if (result.keywords_error) {
+            alert('キーワードの自動生成に失敗したため、キーワードなしで取り込みました。\n（' + result.keywords_error + '）\n「キーワード一括作成」から作成できます。');
+          }
+          loadFaq();
         }, 500);
       }, 300);
     })
@@ -1098,7 +1228,7 @@
         setTimeout(function() {
           hideProgress();
           showToast(result.count + '件のFAQを削除しました', 'success');
-          loadFaqs();
+          loadFaq();
         }, 500);
       }, 300);
     })

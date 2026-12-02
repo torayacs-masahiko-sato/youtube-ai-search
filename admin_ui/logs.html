@@ -68,6 +68,15 @@
 
     /* ランキングリスト */
     .rk-list{list-style:none;}
+    /* ランキングの順位切り替え（10位ずつ） */
+    .rp-ctl{display:flex;align-items:center;gap:12px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);}
+    .rp-ctl input[type=range]{flex:1;accent-color:var(--brand);cursor:pointer;min-width:0;}
+    .rp-ctl input[type=range]:focus-visible{outline:2px solid var(--brand);outline-offset:3px;}
+    .rp-lbl{font-size:13px;font-weight:700;white-space:nowrap;min-width:8.5em;text-align:right;}
+    .rp-lbl small{font-weight:400;color:var(--muted);font-size:11px;}
+    .rp-ticks{display:flex;justify-content:space-between;font-size:10px;color:var(--muted);margin:2px 0 0;padding-right:calc(8.5em + 12px);}
+    td.rp-no{width:3em;color:var(--muted);font-weight:700;}
+    .rp-list .scroll{max-height:none;overflow:visible;}   /* 10件ずつ表示するので、枠内スクロールは不要 */
     .rk-item{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--border);}
     .rk-item:last-child{border-bottom:none;}
     .rk-item:hover{background:#fafafa;margin:0 -4px;padding-left:4px;padding-right:4px;border-radius:6px;}
@@ -126,6 +135,15 @@
     .geo-nav button:focus-visible{outline:2px solid var(--brand);outline-offset:2px;}
     .geo-label{font-weight:700;font-size:14px;min-width:9em;text-align:center;}
     .geo-busy{opacity:.55;pointer-events:none;transition:opacity .15s;}
+    .geo-net{display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;margin-bottom:12px;}
+    .geo-net .geo-tabs button:disabled{opacity:.4;cursor:default;}
+    .geo-net-sum{font-size:13px;color:var(--muted);} .geo-net-sum b{color:var(--text);font-size:15px;}
+    .geo-net-set{margin-left:auto;background:none;border:0;font:inherit;font-size:12px;color:var(--brand);cursor:pointer;padding:4px 0;text-decoration:underline;text-underline-offset:3px;}
+    .geo-netform{background:#f6f8fc;border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:14px;font-size:13px;}
+    .geo-netform textarea{display:block;width:100%;margin:8px 0;font-family:ui-monospace,Consolas,monospace;font-size:13px;padding:8px 10px;border:1.5px solid var(--border);border-radius:8px;resize:vertical;}
+    .geo-netform-hint{font-size:12px;color:var(--muted);line-height:1.7;}
+    .geo-netform-act{display:flex;align-items:center;gap:12px;margin-top:10px;font-size:12px;}
+    .geo-netform-act .ok{color:#15803d;} .geo-netform-act .ng{color:#b91c1c;}
     /* 日別グラフ: 土曜=青系、日曜・祝日=赤系の背景と文字 */
     .gd-wrap{overflow-x:auto;}
     .gd{display:grid;column-gap:2px;min-width:420px;}
@@ -209,15 +227,15 @@
 
   <!-- ===== ① ランキングセクション ===== -->
   <div style="margin-bottom:32px;" id="rankSec">
-    <div class="sec-title">クリックランキング TOP10</div>
+    <div class="sec-title">クリックランキング TOP100</div>
     <div class="grid2">
       <div class="card">
         <div class="ct">FAQランキング</div>
-        <ol class="rk-list" id="faqRanking"><li class="rk-empty"><span class="sp"></span>読み込み中...</li></ol>
+        <div id="faqRanking"><div class="rk-empty"><span class="sp"></span>読み込み中...</div></div>
       </div>
       <div class="card">
         <div class="ct">動画ランキング</div>
-        <ol class="rk-list" id="videoRanking"><li class="rk-empty"><span class="sp"></span>読み込み中...</li></ol>
+        <div id="videoRanking"><div class="rk-empty"><span class="sp"></span>読み込み中...</div></div>
       </div>
     </div>
   </div>
@@ -286,35 +304,50 @@
     var h = makeH();
 
     // FAQランキング
-    fetch('/api/ranking/faq?limit=10', { headers:{ 'Authorization': h } })
+    fetch('/api/ranking/faq?limit=100', { headers:{ 'Authorization': h } })
     .then(function(r){ return r.json(); })
     .then(function(d){ renderRanking('faqRanking', d.ranking||[], 'faq'); })
-    .catch(function(){ document.getElementById('faqRanking').innerHTML='<li class="rk-empty">読み込みに失敗しました</li>'; });
+    .catch(function(){ document.getElementById('faqRanking').innerHTML='<div class="rk-empty">読み込みに失敗しました</div>'; });
 
     // 動画ランキング
-    fetch('/api/ranking/video?limit=10', { headers:{ 'Authorization': h } })
+    fetch('/api/ranking/video?limit=100', { headers:{ 'Authorization': h } })
     .then(function(r){ return r.json(); })
     .then(function(d){ renderRanking('videoRanking', d.ranking||[], 'video'); })
-    .catch(function(){ document.getElementById('videoRanking').innerHTML='<li class="rk-empty">読み込みに失敗しました</li>'; });
+    .catch(function(){ document.getElementById('videoRanking').innerHTML='<div class="rk-empty">読み込みに失敗しました</div>'; });
   }
 
   function renderRanking(elId, items, type) {
-    var el = document.getElementById(elId);
-    if (!items.length) { el.innerHTML='<li class="rk-empty">まだデータがありません</li>'; return; }
-    var html = '';
-    items.forEach(function(item, i) {
-      var numClass = i===0?'top1': i===1?'top2': i===2?'top3':'other';
-      var title    = type==='faq' ? esc(item.question) : esc(item.title);
-      var sub      = type==='faq' ? esc(item.category||'') : '';
-      html += '<li class="rk-item">'
-        + '<div class="rk-num '+numClass+'">'+(i+1)+'</div>'
-        + '<div class="rk-body"><div class="rk-title">'+title+'</div>'
-        + (sub ? '<div class="rk-sub">'+sub+'</div>' : '')
-        + '</div>'
-        + '<div class="rk-count">'+item.click_count+'回</div>'
-        + '</li>';
-    });
-    el.innerHTML = html;
+    document.getElementById(elId).innerHTML = rankPager('all_'+type, items, function(sl, off){ return rkList(sl, off, type); },
+      '<div class="rk-empty">まだデータがありません</div>');
+  }
+
+  /* ---- ランキング共通: 最大100位まで受け取り、10位ずつ表示。スライダーで「11〜20位」…に切り替える ---- */
+  var rpData = {};
+  function rankPager(key, items, render, emptyHtml){
+    if(!items.length) return emptyHtml;
+    rpData[key] = { items:items, render:render, page:0 };
+    var n=items.length, pages=Math.ceil(n/10), h='<div id="rp_'+key+'"><div class="rp-list">'+render(items.slice(0,10),0)+'</div>';
+    if(pages>1){
+      h+='<div class="rp-ctl"><input type="range" min="0" max="'+(pages-1)+'" step="1" value="0" aria-label="表示する順位（10位ずつ）"'
+        +' oninput="rpGo(\''+key+'\',this.value)"><span class="rp-lbl" aria-live="polite">'+rpLabel(0,n)+'</span></div>'
+        +'<div class="rp-ticks"><span>1位</span><span>'+((pages-1)*10+1)+'位</span></div>';
+    }
+    return h+'</div>';
+  }
+  function rpLabel(page,n){ return (page*10+1)+'〜'+Math.min(page*10+10,n)+'位 <small>/ 全'+n+'位</small>'; }
+  function rpGo(key, v){
+    var d=rpData[key]; if(!d) return; var p=+v; if(p===d.page) return; d.page=p;
+    var box=document.getElementById('rp_'+key); if(!box) return;
+    box.querySelector('.rp-list').innerHTML=d.render(d.items.slice(p*10,p*10+10), p*10);
+    box.querySelector('.rp-lbl').innerHTML=rpLabel(p,d.items.length);
+  }
+  function rkList(items, off, type){
+    return '<ol class="rk-list">'+items.map(function(it,j){
+      var i=off+j, c=i===0?'top1':i===1?'top2':i===2?'top3':'other';
+      var title=type==='faq'?it.question:it.title, sub=type==='faq'?(it.category||''):'';
+      return '<li class="rk-item"><div class="rk-num '+c+'">'+(i+1)+'</div><div class="rk-body"><div class="rk-title">'+esc(title)+'</div>'
+        +(sub?'<div class="rk-sub">'+esc(sub)+'</div>':'')+'</div><div class="rk-count">'+it.click_count+'回</div></li>';
+    }).join('')+'</ol>';
   }
 
   /* ================================================================
@@ -509,9 +542,11 @@
     var wd=['月','火','水','木','金','土','日'];
     html+='<div class="grid2" style="margin-bottom:20px">'
       +colChart(d.weekday, wd, '曜日別 検索回数（左から月〜日）')
-      +'<div class="card"><div class="ct">人気キーワード TOP10</div>'
-      +listTable(d.top_queries.slice(0,10),['キーワード','回数','クリック率'],function(r){
-        return '<td>'+esc(r.query)+'</td><td>'+r.count+'</td><td>'+r.click_rate+'%</td>'; },'データなし')+'</div></div>';
+      +'<div class="card"><div class="ct">人気キーワード TOP100</div>'
+      +rankPager('kw', d.top_queries, function(sl, off){
+        return listTable(sl,['順位','キーワード','回数','クリック率'],function(r){
+          return '<td class="rp-no">'+(off+sl.indexOf(r)+1)+'</td><td>'+esc(r.query)+'</td><td>'+r.count+'</td><td>'+r.click_rate+'%</td>'; },'データなし'); },
+        '<div class="empty" style="padding:20px">データなし</div>')+'</div></div>';
 
     // 改善ネタ
     html+='<div class="grid2" style="margin-bottom:20px">'
@@ -528,20 +563,18 @@
 
     // 期間内クリックランキング
     function rk(items, type){
-      if(!items.length) return '<div class="empty" style="padding:20px">データなし</div>';
-      return '<ol class="rk-list">'+items.map(function(it,i){
-        var c=i===0?'top1':i===1?'top2':i===2?'top3':'other';
-        return '<li class="rk-item"><div class="rk-num '+c+'">'+(i+1)+'</div><div class="rk-body"><div class="rk-title">'+esc(type==='faq'?it.question:it.title)+'</div>'
-          +(type==='faq'&&it.category?'<div class="rk-sub">'+esc(it.category)+'</div>':'')+'</div><div class="rk-count">'+it.click_count+'回</div></li>'; }).join('')+'</ol>';
+      return rankPager('period_'+type, items, function(sl, off){ return rkList(sl, off, type); },
+        '<div class="empty" style="padding:20px">データなし</div>');
     }
-    html+='<div class="grid2"><div class="card"><div class="ct">期間内 FAQクリック TOP10</div>'+rk(d.faq_ranking,'faq')+'</div>'
-      +'<div class="card"><div class="ct">期間内 動画クリック TOP10</div>'+rk(d.video_ranking,'video')+'</div></div>';
+    html+='<div class="grid2"><div class="card"><div class="ct">期間内 FAQクリック TOP100</div>'+rk(d.faq_ranking,'faq')+'</div>'
+      +'<div class="card"><div class="ct">期間内 動画クリック TOP100</div>'+rk(d.video_ranking,'video')+'</div></div>';
     document.getElementById('anBody').innerHTML=html;
     geoLoad();   // 利用地域は検索分析の期間とは別に、月毎・週毎で表示する
   }
 
   /* ---- 利用地域（国内=都道府県 / 海外=国）。月毎・週毎に集計。時間帯は日本時間 ---- */
-  var geoData=null, geoMode='domestic', geoSel=null, geoUnit='month', geoStart='', geoBusy=false;
+  var geoData=null, geoMode='domestic', geoSel=null, geoUnit='month', geoStart='', geoBusy=false, geoNet='all', geoNetOpen=false;
+  function geoSetNet(n){ if(n===geoNet) return; geoNet=n; geoSel=null; geoLoad(); }
   function geoSetMode(m){ geoMode=m; geoSel=null; geoRender(); }
   function geoPick(i){ geoSel=(geoSel===i?null:i); geoRender(); }
   function geoSetUnit(u){   // 最新の期間を見ている時は切り替え後も最新（今月→今週）。過去を見ている時はその期間の初日を含む月／週
@@ -554,7 +587,7 @@
     var el=document.getElementById('geoSec'); if(!el) return;
     if(geoData) geoBusy=true, geoRender();
     else el.innerHTML='<div class="card"><div class="ct">利用地域</div><div class="empty" style="padding:24px">読み込み中…</div></div>';
-    fetch('/admin/api/analytics/geo?unit='+geoUnit+'&start='+encodeURIComponent(geoStart), { headers:{ 'Authorization': makeH() } })
+    fetch('/admin/api/analytics/geo?unit='+geoUnit+'&start='+encodeURIComponent(geoStart)+'&net='+geoNet, { headers:{ 'Authorization': makeH() } })
       .then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
       .then(function(d){ geoData=d; geoStart=d.from; geoBusy=false; geoRender(); })
       .catch(function(e){ geoBusy=false; el.innerHTML='<div class="card"><div class="ct">利用地域</div><div class="an-note">⚠️ 利用地域の読み込みに失敗しました（'+esc(e.message)+'）。ページを再読み込みしてください。</div></div>'; });
@@ -599,9 +632,22 @@
     else if(st.error){
       h+='<div class="an-note">ℹ️ 位置データの更新に失敗しました（'+esc(st.error)+'）。前回のデータで判定を続けています。翌日に自動で再試行します。</div>';
     }
+    // 社内／社外
+    var nc=g.net_counts||{out:0,in:0,unknown:0};
+    h+='<div class="geo-net"><div class="geo-tabs" role="group" aria-label="社内・社外の絞り込み" style="margin:0">'
+      +['all','out','in'].map(function(k){ var lb={all:'すべて',out:'社外のみ',in:'社内のみ'}[k];
+        return '<button type="button" aria-pressed="'+(geoNet===k)+'" onclick="geoSetNet(\''+k+'\')"'+(!g.internal_networks_set&&k!=='all'&&!(nc.in+nc.out)?' disabled title="社内ネットワークを登録すると使えます"':'')+'>'+lb+'</button>'; }).join('')
+      +'</div><div class="geo-net-sum">社外 <b>'+nc.out+'</b>件 ／ 社内 <b>'+nc['in']+'</b>件'+(nc.unknown?' ／ 未判定 <b>'+nc.unknown+'</b>件':'')
+      +'</div><button type="button" class="geo-net-set" aria-expanded="'+geoNetOpen+'" onclick="geoToggleNetForm()">⚙ 社内ネットワークの設定</button></div>';
+    if(!g.internal_networks_set){
+      h+='<div class="an-note">ℹ️ 社内ネットワークが登録されていないため、社内からの検索か社外からの検索かを区別できません。「⚙ 社内ネットワークの設定」で会社のIPアドレスを登録すると、<b>その後の検索</b>から区別されます。</div>';
+    } else if(nc.unknown && geoNet!=='all'){
+      h+='<div class="an-note">ℹ️ この期間のうち '+nc.unknown+'件 は社内ネットワークを登録する前の検索のため、社内・社外を判定できず、絞り込みに含まれていません。</div>';
+    }
+    h+='<div id="geoNetForm" style="display:'+(geoNetOpen?'':'none')+'"></div>';
     if(!g.recorded){
       h+='<div class="an-note">📭 この'+(geoUnit==='month'?'月':'週')+'の検索には地域の記録がありません。'+(g.no_record?'（地域の記録は2026年11月16日の更新以降の検索が対象です）':'')+'</div></div>';
-      el.innerHTML=h; return;
+      el.innerHTML=h; if(geoNetOpen) geoRenderNetForm(); return;
     }
     if(g.no_record){
       h+='<div class="an-note">ℹ️ この期間のうち '+g.no_record+'件 は地域を記録する前の検索のため、集計に含まれていません。</div>';
@@ -674,6 +720,45 @@
       +(st.db_date?'<br>位置データ: '+esc(st.db_date)+' 版':'')
       +'<br><a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a></div>';
     el.innerHTML=h+'</div>';
+    if(geoNetOpen) geoRenderNetForm();
+  }
+
+  /* ---- 社内ネットワーク（会社のインターネット出口のIPアドレス）の登録 ---- */
+  var geoNetList=null;
+  function geoToggleNetForm(){
+    geoNetOpen=!geoNetOpen;
+    var f=document.getElementById('geoNetForm'), b=document.querySelector('.geo-net-set');
+    if(b) b.setAttribute('aria-expanded', String(geoNetOpen));
+    if(!f) return;
+    f.style.display=geoNetOpen?'':'none';
+    if(geoNetOpen) geoRenderNetForm();
+  }
+  function geoRenderNetForm(){
+    var f=document.getElementById('geoNetForm'); if(!f) return;
+    if(geoNetList===null){
+      f.innerHTML='<div class="geo-netform">読み込み中…</div>';
+      fetch('/admin/api/settings/internal-networks',{ headers:{ 'Authorization': makeH() } })
+        .then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
+        .then(function(d){ geoNetList=d; geoRenderNetForm(); })
+        .catch(function(e){ f.innerHTML='<div class="geo-netform"><div class="an-note">⚠️ 設定を読み込めませんでした（'+esc(e.message)+'）</div></div>'; });
+      return;
+    }
+    f.innerHTML='<div class="geo-netform"><label for="geoNetText"><b>社内ネットワークのIPアドレス</b>（1行に1件。例: 203.0.113.10 または 203.0.113.0/24）</label>'
+      +'<textarea id="geoNetText" rows="4" spellcheck="false">'+esc((geoNetList.networks||[]).join('\n'))+'</textarea>'
+      +'<div class="geo-netform-hint">会社からインターネットに出るときのIPアドレス（グローバルIPアドレス）を登録します。分からない場合は情報システム部門に確認してください。'
+      +'社内LANの番号（192.168.… や 10.… など）は登録できません。<br>登録した後の検索から社内・社外が区別されます（過去の検索はIPアドレスを保存していないため、さかのぼれません）。'
+      +(geoNetList.updated_at?'<br>最終更新: '+esc(geoNetList.updated_at.replace('T',' ')):'')+'</div>'
+      +'<div class="geo-netform-act"><button type="button" class="btn" onclick="geoSaveNet()">保存</button><span id="geoNetMsg" aria-live="polite"></span></div></div>';
+  }
+  function geoSaveNet(){
+    var t=document.getElementById('geoNetText'), msg=document.getElementById('geoNetMsg');
+    var list=t.value.split(/[\s,、]+/).map(function(x){return x.trim();}).filter(Boolean);
+    msg.textContent='保存中…'; msg.className='';
+    fetch('/admin/api/settings/internal-networks',{ method:'PUT', headers:{ 'Authorization': makeH(), 'Content-Type':'application/json' }, body: JSON.stringify({networks:list}) })
+      .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.detail||('HTTP '+r.status)); return d; }); })
+      .then(function(d){ geoNetList=d; msg.textContent='保存しました（'+d.networks.length+'件）。この後の検索から社内・社外を区別します。'; msg.className='ok';
+        if(geoData) geoData.internal_networks_set=d.networks.length>0; })
+      .catch(function(e){ msg.textContent='保存できませんでした: '+e.message; msg.className='ng'; });
   }
 
   function anExcel() {

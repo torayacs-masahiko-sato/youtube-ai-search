@@ -158,6 +158,11 @@
       min-height: 60px;
     }
     .kw-row{display:flex;gap:8px;align-items:stretch;}
+    .fb-pill{display:inline-flex;gap:8px;font-size:12px;white-space:nowrap;}
+    .fb-pill .up{color:#0b5cad;font-weight:700;} .fb-pill .down{color:#b91c1c;font-weight:700;}
+    .fb-none{color:var(--text-muted);font-size:12px;}
+    .fb-stat{background:#f3f6fb;border-radius:8px;padding:10px 14px;margin-bottom:16px;font-size:13px;line-height:1.7;}
+    .fb-stat b{font-size:15px;}
     .kw-row textarea{flex:1;min-height:56px;}
     .kw-row .btn{white-space:nowrap;}
     .kw-hint{font-size:12px;color:var(--text-muted);margin-top:6px;line-height:1.6;}
@@ -275,12 +280,13 @@
               <th style="width: 80px;">言語</th>
               <th>タイトル</th>
               <th style="width: 200px;">説明</th>
+              <th style="width: 110px;" title="お客様画面の「参考になった／参考にならなかった」の件数">評価</th>
               <th style="width: 100px;">操作</th>
             </tr>
           </thead>
           <tbody id="videoList">
             <tr>
-              <td colspan="5" style="text-align: center; padding: 40px; color: var(--text-muted);">
+              <td colspan="7" style="text-align: center; padding: 40px; color: var(--text-muted);">
                 読み込み中...
               </td>
             </tr>
@@ -296,6 +302,7 @@
   <div id="editModal" class="modal">
     <div class="modal-content">
       <div class="modal-header">動画データ編集</div>
+      <div class="fb-stat" id="fbStat"></div>
       
       <div class="form-group">
         <label>No</label>
@@ -380,10 +387,11 @@
         videos = await response.json();
         updateStats();
         filterVideos();
+        loadFeedback();
       } catch (error) {
         console.error('Error loading videos:', error);
         document.getElementById('videoList').innerHTML = 
-          '<tr><td colspan="6" style="text-align: center; padding: 40px; color: #dc2626;">エラー: ' + error.message + '</td></tr>';
+          '<tr><td colspan="7" style="text-align: center; padding: 40px; color: #dc2626;">エラー: ' + error.message + '</td></tr>';
       }
     }
 
@@ -423,7 +431,7 @@
       var tbody = document.getElementById('videoList');
       
       if (videoList.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 40px; color: var(--text-muted);">該当する動画がありません</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align: center; padding: 40px; color: var(--text-muted);">該当する動画がありません</td></tr>';
         visibleVideos = [];
         updateSelectionUi();
         return;
@@ -459,6 +467,7 @@
         html += '<td>' + langBadge + '</td>';
         html += '<td style="font-weight: 500;">' + escapeHtml(title) + '</td>';
         html += '<td style="color: var(--text-muted); font-size: 12px;">' + escapeHtml(description) + '</td>';
+        html += '<td>' + fbCell(video.video_id || videoIdOf(video)) + '</td>';
         html += '<td style="white-space:nowrap"><button class="btn" onclick="previewVideo(' + originalIndex + ')" title="プレビューと検索テスト">👁</button> <button class="btn" onclick="editVideo(' + originalIndex + ')">編集</button></td>';
         html += '</tr>';
       }
@@ -647,6 +656,7 @@
     function editVideo(index) {
       currentEditIndex = index;
       var video = videos[index];
+      showFbStat(video.video_id || videoIdOf(video));
 
       document.getElementById('editNo').value = video.no || '';
       document.getElementById('editLanguage').value = video.language || '';
@@ -704,6 +714,29 @@
         console.error('Error saving video:', error);
         alert('エラー: ' + error.message);
       }
+    }
+
+    // ---- お客様の評価（参考になった／ならなかった） ----
+    var fbSummary = {};
+    function loadFeedback() {
+      fetch('/admin/api/feedback/summary', { headers: authHeaders(false) })
+        .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function(d) { fbSummary = d.video || {}; filterVideos(); })
+        .catch(function(e) { console.warn('feedback summary:', e); });   // 評価が読めなくても一覧は使える
+    }
+    function fbCell(id) {
+      var c = fbSummary[id];
+      if (!c || !(c.up + c.down)) return '<span class="fb-none">—</span>';
+      return '<span class="fb-pill" title="参考になった ' + c.up + '件 / 参考にならなかった ' + c.down + '件">'
+        + '<span class="up">👍 ' + c.up + '</span><span class="down">👎 ' + c.down + '</span></span>';
+    }
+    function showFbStat(id) {
+      var el = document.getElementById('fbStat'), c = fbSummary[id];
+      if (!c || !(c.up + c.down)) { el.innerHTML = 'お客様の評価：まだ回答はありません'; return; }
+      var rate = Math.round(c.up / (c.up + c.down) * 100);
+      el.innerHTML = 'お客様の評価：👍 参考になった <b>' + c.up + '</b>件 ／ 👎 参考にならなかった <b>' + c.down + '</b>件'
+        + '（参考になった率 ' + rate + '%）'
+        + (c.down >= 3 && rate < 50 ? '<br><span style="color:#b91c1c">「参考にならなかった」が多めです。タイトル・説明文や、動画の内容の見直しをおすすめします。</span>' : '');
     }
 
     // ---- キーワード ----
