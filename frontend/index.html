@@ -4,9 +4,6 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
   <title>東レACS サポート検索</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=Shippori+Mincho+B1:wght@700&display=swap" rel="stylesheet">
   <style>
     :root {
       --brand: #0066cc;
@@ -772,6 +769,59 @@
       line-height: 1.7;
     }
 
+    /* ========== 参考になった／参考にならなかった ==========
+       FAQ: 回答の直後。回答が長いときは画面の下に固定（読み終えた時に目に入り、スクロールせずに押せる）
+       動画: 再生画面のすぐ下（スクロールせずに見える位置） */
+    .fb-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px 12px;
+      padding: 14px 24px;
+      background: var(--white);
+      border-top: 1px solid var(--border);
+    }
+    .fb-bar--faq {
+      position: sticky;
+      bottom: 0;
+      z-index: 1;
+      border-radius: 0 0 var(--radius) var(--radius);
+      box-shadow: 0 -4px 12px rgba(0,0,0,0.06);
+    }
+    .fb-bar--video {
+      border-top: none;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .fb-q {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text);
+      margin-right: auto;
+    }
+    .fb-btns { display: flex; gap: 8px; }
+    .fb-btn {
+      padding: 7px 14px;
+      border: 1px solid var(--border);
+      background: var(--white);
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--brand);
+      cursor: pointer;
+      transition: var(--transition);
+      font-family: inherit;
+    }
+    .fb-btn:hover { border-color: var(--brand); background: var(--brand-light); }
+    .fb-btn[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: var(--white); }
+    .fb-msg {
+      flex-basis: 100%;
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.6;
+    }
+    .fb-msg:empty { display: none; }
+
     /* ========== FOOTER ========== */
     footer {
       background: #1a1a2e;
@@ -825,6 +875,10 @@
       .lb-video-header { padding: 14px 18px 12px; }
       .lb-video-title { font-size: 14px; }
       .lb-video-desc { padding: 12px 18px 18px; font-size: 12px; }
+      .fb-bar { padding: 12px 18px; }
+      .fb-q { flex-basis: 100%; font-size: 13px; }
+      .fb-btns { flex: 1; }
+      .fb-btn { flex: 1; padding: 9px 8px; }
     }
 
     @media (max-width: 400px) {
@@ -842,253 +896,16 @@
       border-radius: var(--radius);
     }
   </style>
-
-  <style id="ax-theme">
-    /* =================================================================
-       デザイン刷新（2026年11月）— 東レブルーで統一
-       （他の公開ページとの統一のため、お客様画面は青系のみ。強調も青の濃淡で表す）
-       上の基本スタイルを、見た目だけ上書きする（動きやIDは変えない）。
-       ================================================================= */
-    :root {
-      --ax-indigo: #0066CC; --ax-indigo-2: #004FA3; --ax-chalk: #8FBDF0; --ax-chalk-tint: #EEF5FD;
-      --ax-blue: #0066CC; --ax-blue-dark: #004FA3; --ax-blue-tint: #E8F0FB; --ax-mark: #BFD7F5;
-      --ax-ink: #182340; --ax-muted: #5A6683; --ax-paper: #F4F6FA; --ax-line: #DCE3EE;
-      --brand: var(--ax-blue); --brand-dark: var(--ax-blue-dark); --brand-light: var(--ax-blue-tint);
-      --text: var(--ax-ink); --text-muted: var(--ax-muted); --border: var(--ax-line); --bg: var(--ax-paper);
-      --ax-font: "BIZ UDPGothic", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
-      --ax-title: "Shippori Mincho B1", "Hiragino Mincho ProN", "Yu Mincho", serif;
-      --ax-denim: linear-gradient(180deg, rgba(255,255,255,.05), rgba(0,0,0,.06));
-      --ax-ruler: repeating-linear-gradient(90deg, rgba(255,255,255,.75) 0 1px, transparent 1px 30px), repeating-linear-gradient(90deg, rgba(255,255,255,.35) 0 1px, transparent 1px 6px);
-    }
-    html body { font-family: var(--ax-font); background: var(--ax-paper); color: var(--ax-ink); font-size: 15px; line-height: 1.7; }
-    html body ::selection { background: var(--ax-mark); color: var(--ax-ink); }
-    html body :focus-visible { outline: 3px solid var(--ax-blue); outline-offset: 2px; border-radius: 6px; }
-
-    /* ---------- ヘッダー：藍の帯の一部として、ヒーローと地続きに ---------- */
-    html body header {
-      position: static; height: 56px; padding: 0 28px; border: 0; box-shadow: none;
-      background-color: var(--ax-indigo); background-image: var(--ax-denim); color: #fff;
-    }
-    html body .header-logo { gap: 10px; }
-    html body .header-logo-sub { display: inline; color: #fff; font-family: var(--ax-title); font-weight: 700; font-size: 15px; letter-spacing: .06em; }
-    html body .lang-btn { background: transparent; color: #DDE3F3; border: 1px solid rgba(255,255,255,.25); border-radius: 999px; }
-    html body .lang-btn.active { background: #fff; color: var(--ax-blue); border-color: #fff; }
-
-    /* ---------- ヒーロー：問いかけ＋大きな検索欄。下端にメジャーの目盛り ---------- */
-    html body .hero {
-      position: relative; text-align: left;
-      background-color: var(--ax-indigo); background-image: var(--ax-denim), radial-gradient(900px 400px at 70% 0%, rgba(255,255,255,.10), transparent);
-      padding: 56px 24px 76px;
-      transition: padding .35s ease;
-    }
-    html body .hero::after {
-      content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 14px;
-      background-color: #0059B3; background-image: var(--ax-ruler);
-      background-size: 100% 14px, 100% 7px; background-repeat: repeat-x;
-      border-top: 1px solid rgba(255,255,255,.08);
-    }
-    html body .hero > * { max-width: 760px; margin-left: auto; margin-right: auto; }
-    html body .hero-title {
-      font-family: var(--ax-title); font-weight: 700; color: #fff;
-      font-size: clamp(26px, 3.6vw, 40px); letter-spacing: .06em; line-height: 1.4; margin-bottom: 10px;
-      transition: opacity .25s ease, max-height .35s ease, margin .35s ease; max-height: 120px; overflow: hidden;
-    }
-    html body .hero-sub { color: #D6E5F7; font-size: 14px; margin-bottom: 26px; transition: opacity .25s ease, max-height .35s ease, margin .35s ease; max-height: 40px; overflow: hidden; }
-    html body .search-wrap { max-width: 760px; }
-    html body .search-input {
-      height: 64px; padding: 0 104px 0 26px; font-size: 18px; font-family: var(--ax-font);
-      border-radius: 14px; border: 2px solid transparent; color: var(--ax-ink);
-      box-shadow: 0 18px 40px rgba(0,30,80,.25);
-    }
-    html body .search-input::placeholder { color: #8C97B3; }
-    html body .search-input:focus { border-color: #fff; box-shadow: 0 18px 40px rgba(0,0,0,.22), 0 0 0 4px rgba(255,255,255,.45); }
-    html body .search-icon {
-      right: 8px; width: 48px; height: 48px; border-radius: 10px; display: grid; place-items: center;
-      background: var(--ax-blue); color: #fff; font-size: 0;
-    }
-    /* ヘッダーとヒーローの境目を出さない（同じ青で地続きに） */
-    html body header { border-bottom: 1px solid rgba(255,255,255,.12); }
-    html body .search-clear { right: 64px; font-size: 22px; color: #8C97B3; }
-
-    /* 検索後：帯を細くし、検索欄を画面上部に固定（結果を見ながら言葉を直せる） */
-    html body.ax-searched .hero { position: sticky; top: 0; z-index: 90; padding: 14px 24px 26px; }
-    html body.ax-searched .hero-title,
-    html body.ax-searched .hero-sub { opacity: 0; max-height: 0; margin: 0; }
-    html body.ax-searched .search-input { height: 54px; font-size: 16px; box-shadow: 0 8px 20px rgba(0,0,0,.22); }
-    html body.ax-searched .search-icon { width: 40px; height: 40px; }
-    html body.ax-searched .hero::after { height: 10px; background-size: 100% 10px, 100% 5px; }
-
-    /* ---------- 検索前：よく探されている言葉 ---------- */
-    html body main { max-width: 1180px; padding: 36px 24px 56px; }
-    html body .empty-state { text-align: left; max-width: 760px; margin: 0 auto; padding: 8px 0 24px; color: var(--ax-muted); }
-    html body .empty-state-title { font-size: 13px; font-weight: 700; color: var(--ax-muted); letter-spacing: .08em; margin-bottom: 12px; }
-    html body .ax-chips { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 28px; }
-    html body .ax-chip {
-      font-family: var(--ax-font); font-size: 15px; color: var(--ax-ink); cursor: pointer;
-      background: #fff; border: 1px solid var(--ax-line); border-radius: 999px; padding: 9px 18px;
-      transition: border-color .15s ease, background-color .15s ease;
-    }
-    html body .ax-chip:hover { border-color: var(--ax-blue); background: var(--ax-blue-tint); }
-    html body .empty-state-desc { font-size: 14px; line-height: 1.9; border-top: 1px dashed #C3CEDF; padding-top: 16px; }
-
-    /* ---------- 結果：FAQを広めに、動画は右に ---------- */
-    html body .results-grid { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 40px; align-items: start; }
-    html body .results-grid.video-only { grid-template-columns: minmax(0, 1fr); }
-    html body .section-title {
-      font-family: var(--ax-title); font-size: 21px; font-weight: 700; letter-spacing: .05em; color: var(--ax-ink);
-      border-bottom: 0; padding-bottom: 0; margin-bottom: 16px; gap: 10px;
-    }
-    /* 見出しの後ろに縫い目（破線） */
-    html body .section-title::after { content: ""; flex: 1; border-top: 1px dashed #C3CEDF; margin-left: 6px; }
-    html body .ax-sec-ic { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--ax-blue); color: #fff; }
-    html body .section-count { font-family: var(--ax-font); background: var(--ax-blue-tint); color: var(--ax-blue); border-radius: 999px; font-size: 12px; padding: 2px 10px; }
-
-    /* FAQ：カテゴリ・質問・回答の冒頭。左端にノッチ（合印）のような印 */
-    html body .faq-list { gap: 0; background: #fff; border: 1px solid var(--ax-line); border-radius: 14px; overflow: hidden; }
-    html body .faq-card {
-      position: relative; display: block; border: 0; border-radius: 0; box-shadow: none; background: transparent;
-      padding: 16px 48px 16px 22px; border-bottom: 1px solid #EBEFF5; cursor: pointer;
-      transition: background-color .15s ease; transform: none;
-    }
-    html body .faq-card:last-child { border-bottom: 0; }
-    html body .faq-card::before {
-      content: ""; position: absolute; left: 0; top: 50%; transform: translateY(-50%) scaleY(0);
-      border-style: solid; border-width: 8px 0 8px 9px; border-color: transparent transparent transparent var(--ax-blue);
-      transition: transform .15s ease;
-    }
-    html body .faq-card::after {
-      content: ""; position: absolute; right: 22px; top: 50%; width: 8px; height: 8px;
-      border-top: 2px solid #9AA6C2; border-right: 2px solid #9AA6C2; transform: translateY(-50%) rotate(45deg);
-    }
-    html body .faq-card:hover, html body .faq-card:focus-visible { background: #F7F9FD; transform: none; box-shadow: none; }
-    html body .faq-card:hover::before, html body .faq-card:focus-visible::before { transform: translateY(-50%) scaleY(1); }
-    html body .faq-card:focus-visible { outline-offset: -3px; border-radius: 0; }
-    html body .ax-cat { display: inline-block; font-size: 11px; font-weight: 700; color: var(--ax-blue-dark); background: var(--ax-blue-tint); border-radius: 6px; padding: 1px 8px; margin-bottom: 6px; letter-spacing: .03em; }
-    html body .faq-question { font-size: 15.5px; font-weight: 700; line-height: 1.6; color: var(--ax-ink); }
-    html body .ax-excerpt { margin-top: 4px; font-size: 13px; color: var(--ax-muted); line-height: 1.6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    html body mark { background: linear-gradient(transparent 60%, var(--ax-mark) 60%); color: inherit; padding: 0 1px; }
-
-    /* 動画：16:9の大きめのサムネイル、2列 */
-    html body .video-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 16px; }
-    html body .video-card { background: transparent; border: 0; border-radius: 0; box-shadow: none; transform: none; overflow: visible; }
-    html body .video-card:hover { transform: none; box-shadow: none; }
-    html body .video-thumb-wrap { border-radius: 12px; overflow: hidden; background: var(--ax-blue-tint); box-shadow: 0 1px 0 rgba(24,35,64,.06); }
-    html body .video-thumb { transition: transform .3s ease; }
-    html body .video-card:hover .video-thumb { transform: scale(1.04); }
-    html body .video-play-btn {
-      width: 44px; height: 44px; border-radius: 50%; background: rgba(0,102,204,.9); color: #fff;
-      display: grid; place-items: center; opacity: 0; transition: opacity .15s ease; font-size: 0;
-    }
-    html body .video-card:hover .video-play-btn, html body .video-card:focus-visible .video-play-btn { opacity: 1; }
-    html body .video-info { padding: 9px 2px 0; }
-    html body .video-title { font-size: 13.5px; font-weight: 700; line-height: 1.55; color: var(--ax-ink); }
-    html body .video-card:focus-visible { outline-offset: 4px; border-radius: 12px; }
-
-    /* ページ送り */
-    html body .pagination { margin-top: 16px; }
-    html body .btn-page { font-family: var(--ax-font); border-radius: 8px; border: 1px solid #C3CEDF; background: #fff; color: var(--ax-ink); font-weight: 700; padding: 7px 16px; }
-    html body .btn-page:hover:not(:disabled) { border-color: var(--ax-blue); color: var(--ax-blue); }
-    html body .page-info { color: var(--ax-muted); font-variant-numeric: tabular-nums; }
-
-    /* 見つからないとき：次の一手を案内 */
-    html body .no-result { text-align: left; background: #fff; border: 1px dashed #C3CEDF; border-radius: 14px; padding: 22px 24px; color: var(--ax-muted); }
-    html body .no-result b { color: var(--ax-ink); font-size: 15px; }
-    html body .ax-tips { margin: 10px 0 0 1.2em; font-size: 13.5px; line-height: 2; }
-
-    html body .loading { color: var(--ax-muted); }
-    html body .spinner { border-color: #DCE3EE; border-top-color: var(--ax-blue); }
-
-    /* ---------- FAQ詳細 ---------- */
-    html body .lightbox-overlay { background: rgba(0,35,80,.5); backdrop-filter: blur(3px); }
-    html body .lightbox-box { border-radius: 18px; box-shadow: 0 30px 80px rgba(0,0,0,.3); max-width: 760px; overflow: hidden; overflow: clip; }
-    /* overflow: clip … 角丸の外を隠しつつ、下の回答欄（position: sticky）を画面下に固定できるようにする（hidden だと固定されない） */
-
-    /* ===== 「参考になった／参考にならなかった」 =====
-       FAQ: 回答の直後。回答が長くても画面の下に固定して見えるようにする（読み終えた時に目に入る位置）
-       動画: 再生画面のすぐ下（スクロールせずに見える位置） */
-    html body .ax-fb { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; padding: 14px 30px; background: #fff; border-top: 1px solid var(--ax-line); font-family: var(--ax-font); }
-    html body .ax-fb--faq { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 -8px 20px rgba(24,35,64,.06); }
-    html body .ax-fb--video { border-top: 0; border-bottom: 1px solid var(--ax-line); background: var(--ax-paper); }
-    html body .ax-fb-q { font-size: 14px; font-weight: 700; color: var(--ax-ink); margin-right: auto; }
-    html body .ax-fb-btns { display: flex; gap: 8px; }
-    html body .ax-fb-btn { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 13px; font-weight: 700; color: var(--ax-ink);
-      background: #fff; border: 1.5px solid #C3CEDF; border-radius: 999px; padding: 7px 16px; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
-    html body .ax-fb-btn svg { width: 16px; height: 16px; flex: none; }
-    html body .ax-fb-btn:hover { border-color: var(--ax-blue); background: var(--ax-blue-tint); }
-    html body .ax-fb-btn[aria-pressed="true"] { background: var(--ax-blue); border-color: var(--ax-blue); color: #fff; }
-    html body .ax-fb-btn.down[aria-pressed="true"] { background: var(--ax-ink); border-color: var(--ax-ink); }
-    html body .ax-fb-msg { flex-basis: 100%; font-size: 13px; color: var(--ax-muted); line-height: 1.6; }
-    html body .ax-fb-msg:empty { display: none; }
-    @media (max-width: 600px) {
-      html body .ax-fb { padding: 12px 18px; }
-      html body .ax-fb-q { flex-basis: 100%; }
-      html body .ax-fb-btns { flex: 1; }
-      html body .ax-fb-btn { flex: 1; justify-content: center; padding: 9px 10px; }
-    }
-    html body .lightbox-close { background: #F1F4F9; color: var(--ax-ink); }
-    html body .lb-faq-header { background-color: var(--ax-indigo); background-image: var(--ax-denim); padding: 26px 64px 24px 30px; border: 0; }
-    html body .lb-faq-header + .lb-faq-body { padding-top: 26px; }
-    html body #faqLightbox .lightbox-close { background: rgba(255,255,255,.12); color: #fff; }
-    html body .ax-lb-cat { display: inline-block; font-size: 11px; font-weight: 700; color: var(--ax-blue); background: #fff; border-radius: 6px; padding: 1px 9px; margin-bottom: 10px; }
-    html body .lb-question { font-family: var(--ax-title); color: #fff; font-size: 21px; line-height: 1.6; letter-spacing: .03em; }
-    html body .lb-faq-body { padding: 24px 30px 30px; }
-    html body .lb-answer-section { background: var(--ax-blue-tint); border: 0; border-radius: 12px; padding: 16px 18px; }
-    html body .lb-answer-label, html body .lb-steps-label, html body .lb-note-label { font-size: 12px; font-weight: 700; color: var(--ax-muted); letter-spacing: .08em; margin-bottom: 8px; }
-    html body .lb-answer-label { color: var(--ax-blue); }
-    html body .lb-answer-text { font-size: 15px; line-height: 1.85; color: var(--ax-ink); }
-    html body .lb-steps-label { margin-top: 22px; }
-    /* 手順：番号を縫い目（破線）でつなぐ */
-    html body .lb-steps { position: relative; gap: 0; }
-    html body .lb-steps li { position: relative; padding-bottom: 14px; align-items: flex-start; }
-    html body .lb-steps li:not(.lb-step-category):not(:last-child)::before {
-      content: ""; position: absolute; left: 14px; top: 32px; bottom: 2px; border-left: 2px dashed #9DBFE8;
-    }
-    html body .lb-step-number { width: 30px; height: 30px; min-width: 30px; background: var(--ax-blue); color: #fff; font-weight: 700; font-size: 13px; position: relative; z-index: 1; }
-    html body .lb-step-text { font-size: 15px; line-height: 1.8; padding-top: 2px; color: var(--ax-ink); }
-    html body .lb-step-category-label { background: var(--ax-blue-tint); color: var(--ax-blue-dark); border-left: 4px solid var(--ax-blue); border-radius: 6px; font-weight: 700; padding: 4px 12px; }
-    html body .lb-note-section { background: #fff; border: 1px dashed #9DBFE8; border-left: 4px solid var(--ax-blue); border-radius: 10px; padding: 14px 18px; margin-top: 8px; }
-    html body .lb-note-label { color: var(--ax-blue-dark); }
-    html body .faq-link { color: var(--ax-blue); }
-
-    /* ---------- 動画詳細 ---------- */
-    html body .lb-video-header { padding: 20px 64px 16px 26px; border: 0; }
-    html body .lb-video-title { font-family: var(--ax-title); font-size: 19px; color: var(--ax-ink); letter-spacing: .03em; line-height: 1.6; }
-    html body .lb-video-desc { padding: 16px 26px 24px; font-size: 14px; color: var(--ax-muted); line-height: 1.8; }
-
-    /* ---------- フッター ---------- */
-    html body footer { background-color: var(--ax-blue-dark); background-image: none; color: #C9DBF2; border: 0; padding: 26px 16px 30px; }
-    html body .footer-link { color: #DDE3F3; }
-
-    /* ---------- スマホ ---------- */
-    @media (max-width: 768px) {
-      html body header { height: 50px; padding: 0 16px; }
-      html body .header-logo-sub { display: inline; font-size: 14px; }
-      html body .hero { padding: 30px 16px 48px; }
-      html body .hero-title { font-size: 24px; }
-      html body .search-input { height: 56px; font-size: 16px; padding-left: 18px; padding-right: 96px; }
-      html body .search-icon { width: 42px; height: 42px; right: 7px; }
-      html body.ax-searched .hero { padding: 10px 12px 20px; }
-      html body main { padding: 22px 16px 40px; }
-      html body .results-grid { grid-template-columns: minmax(0, 1fr); gap: 32px; }
-      html body .faq-card { padding: 14px 40px 14px 18px; }
-      html body .lb-faq-header { padding: 22px 56px 20px 20px; }
-      html body .lb-question { font-size: 18px; }
-      html body .lb-faq-body { padding: 20px 18px 24px; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      html body * { transition: none !important; animation: none !important; }
-    }
-  </style>
 </head>
 <body>
 
   <!-- HEADER -->
   <header>
     <div class="header-logo">
-      <svg width="30" height="30" viewBox="0 0 40 40" aria-hidden="true"><path d="M8 6h17l9 9v19H8z" fill="#FFFFFF"/><path d="M25 6v9h9" fill="none" stroke="#0066CC" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 10h11.5l6.5 6.5V30H12z" fill="none" stroke="#0066CC" stroke-width="1.3" stroke-dasharray="2.2 2"/><path d="M8 22l3.5-2v4z" fill="#0066CC"/><path d="M17 18v9M15 20l2-2 2 2M15 25l2 2 2-2" fill="none" stroke="#0066CC" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span style="font-size:26px;">🏢</span>
       <div>
         <!-- <span class="header-logo-text">東レACS</span> -->
-        <span class="header-logo-sub" id="headerSubtitle">東レACS サポート検索</span>
+        <span class="header-logo-sub" id="headerSubtitle">サポート検索システム</span>
       </div>
     </div>
     <div class="language-switcher" id="languageSwitcher" style="display: none;">
@@ -1103,30 +920,29 @@
 
   <!-- HERO + SEARCH -->
   <div class="hero">
-    <h1 class="hero-title" id="heroTitle">どんなことでお困りですか？</h1>
-    <p class="hero-sub" id="heroSub">FAQとサポート動画を、まとめて探せます</p>
+    <h1 class="hero-title" id="heroTitle">サポート検索</h1>
+    <p class="hero-sub" id="heroSub">FAQ・サポート動画をまとめて検索できます</p>
     <div class="search-wrap">
       <input
         type="text"
         id="searchInput"
         class="search-input"
-        placeholder="キーワードを入力（例：パスワード、起動、印刷）"
-        aria-label="検索キーワード"
+        placeholder="キーワードを入力... (例: パスワード, 起動, 印刷)"
         autocomplete="off"
         autocorrect="off"
         autocapitalize="off"
         spellcheck="false"
       />
       <button id="searchClear" class="search-clear" aria-label="クリア">×</button>
-      <span class="search-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4.2-4.2"/></svg></span>
+      <span class="search-icon">🔍</span>
     </div>
   </div>
 
   <!-- MAIN -->
   <main id="mainContent">
     <div class="empty-state" id="emptyState">
-      <div class="empty-state-title">キーワードの例（押すとすぐ検索します）</div>
-      <div class="ax-chips" id="axChips"></div>
+      <div class="empty-state-icon">💡</div>
+      <div class="empty-state-title">キーワードを入力してください</div>
       <div class="empty-state-desc" id="emptyStateDesc">
         FAQ（よくある質問）とサポート動画を同時に検索します。<br>
         操作方法・トラブル対応など、気になるキーワードを入れてみましょう。
@@ -1144,28 +960,28 @@
         <!-- FAQ 結果 -->
         <div id="faqSection">
           <div class="section-title">
-            <span class="ax-sec-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5z"/><path d="M10 8.2a2 2 0 1 1 2.6 1.9c-.4.2-.6.5-.6.9v.3"/><circle cx="12" cy="13.4" r=".6" fill="currentColor"/></svg></span><span class="ax-sec-name">よくある質問</span>
+            📋 FAQ
             <span class="section-count" id="faqCount">0件</span>
           </div>
           <div class="faq-list" id="faqList"></div>
           <div class="pagination" id="faqPagination" style="display:none;">
-            <button class="btn-page" id="faqPrev" onclick="changePage('faq', -1)">前へ</button>
+            <button class="btn-page" id="faqPrev" onclick="changePage('faq', -1)">◀ 前へ</button>
             <span class="page-info" id="faqPageInfo"></span>
-            <button class="btn-page" id="faqNext" onclick="changePage('faq', 1)">次へ</button>
+            <button class="btn-page" id="faqNext" onclick="changePage('faq', 1)">次へ ▶</button>
           </div>
         </div>
 
         <!-- 動画 結果 -->
         <div id="videoSection">
           <div class="section-title">
-            <span class="ax-sec-ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10.5 9.2v5.6l4.6-2.8z" fill="currentColor" stroke="none"/></svg></span><span class="ax-sec-name">サポート動画</span>
+            🎬 サポート動画
             <span class="section-count" id="vidCount">0件</span>
           </div>
           <div class="video-grid" id="videoGrid"></div>
           <div class="pagination" id="vidPagination" style="display:none;">
-            <button class="btn-page" id="vidPrev" onclick="changePage('vid', -1)">前へ</button>
+            <button class="btn-page" id="vidPrev" onclick="changePage('vid', -1)">◀ 前へ</button>
             <span class="page-info" id="vidPageInfo"></span>
-            <button class="btn-page" id="vidNext" onclick="changePage('vid', 1)">次へ</button>
+            <button class="btn-page" id="vidNext" onclick="changePage('vid', 1)">次へ ▶</button>
           </div>
         </div>
 
@@ -1176,37 +992,36 @@
   <!-- FAQ Lightbox -->
   <div class="lightbox-overlay" id="faqLightbox">
     <div class="lightbox-box" id="faqLightboxBox">
-      <button class="lightbox-close" id="faqLbClose" aria-label="閉じる">✕</button>
+      <button class="lightbox-close" id="faqLbClose">✕</button>
       <div class="lb-faq-header">
-        <div class="ax-lb-cat" id="lbCategory"></div>
         <div class="lb-question" id="lbQuestion"></div>
       </div>
       <div class="lb-faq-body">
         <div class="lb-answer-section" id="lbAnswerSection" style="display:none;">
-          <div class="lb-answer-label">回答</div>
+          <div class="lb-answer-label">💡 回答</div>
           <div class="lb-answer-text" id="lbAnswerText"></div>
         </div>
-        <div class="lb-steps-label">手順</div>
+        <div class="lb-steps-label">✅ 手順</div>
         <ol class="lb-steps" id="lbSteps"></ol>
         <div class="lb-note-section" id="lbNoteSection" style="display:none;">
-          <div class="lb-note-label">ワンポイント</div>
+          <div class="lb-note-label">💡 ヒント</div>
           <div class="lb-note-text" id="lbNoteText"></div>
         </div>
       </div>
-      <div class="ax-fb ax-fb--faq" id="faqFb" role="group" aria-label="この回答の評価"></div>
+      <div class="fb-bar fb-bar--faq" id="faqFb" role="group" aria-label="この回答の評価"></div>
     </div>
   </div>
 
   <!-- Video Lightbox -->
   <div class="lightbox-overlay" id="vidLightbox">
     <div class="lightbox-box" id="vidLightboxBox">
-      <button class="lightbox-close" id="vidLbClose" aria-label="閉じる">✕</button>
+      <button class="lightbox-close" id="vidLbClose">✕</button>
       <div class="lb-video-header">
         <div class="lb-video-title" id="lbVideoTitle"></div>
       </div>
       <div class="lb-video-body">
         <div class="lb-video-iframe-wrap" id="lbIframeWrap"></div>
-        <div class="ax-fb ax-fb--video" id="vidFb" role="group" aria-label="この動画の評価"></div>
+        <div class="fb-bar fb-bar--video" id="vidFb" role="group" aria-label="この動画の評価"></div>
         <div class="lb-video-desc" id="lbVideoDesc"></div>
       </div>
     </div>
@@ -1234,10 +1049,10 @@
   
   var translations = {
     ja: {
-      headerSubtitle: '東レACS サポート検索',
-      heroTitle: 'どんなことでお困りですか？',
-      heroSub: 'FAQとサポート動画を、まとめて探せます',
-      searchPlaceholder: 'キーワードを入力（例：パスワード、起動、印刷）',
+      headerSubtitle: 'サポート検索システム',
+      heroTitle: 'サポート検索',
+      heroSub: 'FAQ・サポート動画をまとめて検索できます',
+      searchPlaceholder: 'キーワードを入力... (例: パスワード, 起動, 印刷)',
       emptyTitle: '検索してみましょう',
       emptyDesc: 'FAQ（よくある質問）とサポート動画を同時に検索します。<br>操作方法・トラブル対応など、気になるキーワードを入れてみましょう。',
       faqTitle: 'FAQ（よくある質問）',
@@ -1252,9 +1067,9 @@
       count: '件'
     },
     en: {
-      headerSubtitle: 'Toray ACS Support Search',
-      heroTitle: 'How can we help?',
-      heroSub: 'Search FAQs and support videos at once',
+      headerSubtitle: 'Support Search System',
+      heroTitle: 'Support Search',
+      heroSub: 'Search FAQ and support videos',
       searchPlaceholder: 'Enter keywords... (e.g., password, startup, print)',
       emptyTitle: 'Let\'s search',
       emptyDesc: 'Search FAQ and support videos simultaneously.<br>Enter keywords about operations, troubleshooting, etc.',
@@ -1286,7 +1101,6 @@
     
     // UIテキストを更新
     updateUIText();
-    if (typeof renderQuickWords === 'function') renderQuickWords();
     
     // 検索結果がある場合は再検索
     if (lastQuery) {
@@ -1554,8 +1368,7 @@
     if (pageItems.length === 0) {
       // FAQ検索は公開済みのため「準備中」表示は行わず、
       // 0件の場合は常に「該当するFAQが見つかりませんでした」を表示する
-      list.innerHTML = '<div class="no-result"><b>該当するFAQが見つかりませんでした。</b>'
-        + '<ul class="ax-tips"><li>言葉を短くする（例：「印刷できない」→「印刷」）</li><li>別の言い方を試す（例：「立ち上がらない」→「起動」）</li><li>製品名を入れる（例：「PATTERN MAGIC 保存」）</li></ul></div>';
+      list.innerHTML = '<div class="no-result">😕 該当するFAQが見つかりませんでした。<br>別のキーワードでお試しください。</div>';
       pagination.style.display = 'none';
       return;
     }
@@ -1564,14 +1377,8 @@
     pageItems.forEach(function(item, i) {
       var card = document.createElement('div');
       card.className = 'faq-card';
-      // カテゴリ・質問（検索語を強調）・回答の冒頭1行。開かなくても内容の見当が付くように
-      var excerpt = String(item.answer || '').split('\n')[0].replace(/https?:\/\/\S+/g, '').trim();
-      if (excerpt.length > 70) excerpt = excerpt.slice(0, 70) + '…';
       card.innerHTML =
-        (item.category ? '<span class="ax-cat">' + esc(item.category) + '</span>' : '') +
-        '<div class="faq-question">' + highlightTerms(item.question || '', lastQuery) + '</div>' +
-        (excerpt ? '<div class="ax-excerpt">' + esc(excerpt) + '</div>' : '');
-      makeKeyboardClickable(card);
+        '<div class="faq-question">' + esc(item.question || '') + '</div>';
       card.addEventListener('click', function() { 
         openFaqLb(item); 
         renderFeedback('faqFb', 'faq', item.id, 'この回答は参考になりましたか？');
@@ -1611,7 +1418,7 @@
     if (pageItems.length === 0) {
       grid.innerHTML = vidState.preparing
         ? '<div class="no-result" style="grid-column:1/-1;">⏳ ' + (currentLanguage === 'en' ? 'Video search is being prepared. Please try again in a few minutes.' : 'ただいま動画検索の準備中です。数分後にもう一度お試しください。') + '</div>'
-        : '<div class="no-result" style="grid-column:1/-1;"><b>該当する動画が見つかりませんでした。</b><br>言葉を短くするか、別の言い方でお試しください。</div>';
+        : '<div class="no-result" style="grid-column:1/-1;">該当する動画が見つかりませんでした。</div>';
       pagination.style.display = 'none';
       return;
     }
@@ -1626,10 +1433,9 @@
       card.innerHTML =
         '<div class="video-thumb-wrap">' +
           (thumb ? '<img class="video-thumb" src="' + esc(thumb) + '" alt="' + esc(item.title || '') + '" loading="lazy" />' : '<div class="video-thumb" style="background:#333;position:absolute;inset:0;"></div>') +
-          '<div class="video-play-btn" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></div>' +
+          '<div class="video-play-btn">▶</div>' +
         '</div>' +
-        '<div class="video-info"><div class="video-title">' + highlightTerms(item.title || '', lastQuery) + '</div></div>';
-      makeKeyboardClickable(card);
+        '<div class="video-info"><div class="video-title">' + esc(item.title || '') + '</div></div>';
 
       card.addEventListener('click', function() { 
         openVidLb(item, vid); 
@@ -1675,9 +1481,6 @@
   // ================================================================
   function openFaqLb(item) {
     document.getElementById('lbQuestion').textContent = item.question || '';
-    var catEl = document.getElementById('lbCategory');
-    catEl.textContent = item.category || '';
-    catEl.style.display = item.category ? '' : 'none';
 
     // 回答の表示
     var answerSection = document.getElementById('lbAnswerSection');
@@ -1875,8 +1678,6 @@
   // 回答者はブラウザごとの匿名の番号で区別し、同じFAQ・動画への回答は最新の1件だけを数える（押し直し可）。
   // 個人を特定する情報は送らない。ブラウザの保存領域が使えない時も回答はできる（押した状態は残らない）
   // ================================================================
-  var FB_ICON_UP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 21h3V9H2v12zm20-11a2 2 0 0 0-2-2h-6.3l1-4.6v-.3c0-.4-.2-.8-.4-1.1L13.2 1 6.6 7.6C6.2 8 6 8.5 6 9v10a2 2 0 0 0 2 2h9c.8 0 1.5-.5 1.8-1.2l3-7.1c.1-.2.2-.5.2-.7v-2z"/></svg>';
-  var FB_ICON_DOWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M22 3h-3v12h3V3zM2 14a2 2 0 0 0 2 2h6.3l-1 4.6v.3c0 .4.2.8.4 1.1l1.1 1 6.6-6.6c.4-.4.6-.9.6-1.4V5a2 2 0 0 0-2-2H7c-.8 0-1.5.5-1.8 1.2l-3 7.1c-.1.2-.2.5-.2.7v2z"/></svg>';
   var fbMemVoter = '';
   function fbStore(key, val) {
     try { if (val === undefined) return localStorage.getItem(key); localStorage.setItem(key, val); } catch (e) {}
@@ -1897,18 +1698,18 @@
     el.style.display = '';
     var key = 'ax_fb:' + type + ':' + id, cur = fbStore(key);
     el.innerHTML =
-      '<span class="ax-fb-q">' + esc(question) + '</span>' +
-      '<div class="ax-fb-btns">' +
-        '<button type="button" class="ax-fb-btn up" aria-pressed="' + (cur === 'up') + '">' + FB_ICON_UP + '参考になった</button>' +
-        '<button type="button" class="ax-fb-btn down" aria-pressed="' + (cur === 'down') + '">' + FB_ICON_DOWN + '参考にならなかった</button>' +
+      '<span class="fb-q">' + esc(question) + '</span>' +
+      '<div class="fb-btns">' +
+        '<button type="button" class="fb-btn up" aria-pressed="' + (cur === 'up') + '">👍 参考になった</button>' +
+        '<button type="button" class="fb-btn down" aria-pressed="' + (cur === 'down') + '">👎 参考にならなかった</button>' +
       '</div>' +
-      '<div class="ax-fb-msg" aria-live="polite"></div>';
-    var msg = el.querySelector('.ax-fb-msg');
+      '<div class="fb-msg" aria-live="polite"></div>';
+    var msg = el.querySelector('.fb-msg');
     if (cur) msg.textContent = 'ご回答ありがとうございました。（押し直すと回答を変更できます）';
-    el.querySelectorAll('.ax-fb-btn').forEach(function(btn) {
+    el.querySelectorAll('.fb-btn').forEach(function(btn) {
       btn.addEventListener('click', function() {
         var value = btn.classList.contains('up') ? 'up' : 'down';
-        el.querySelectorAll('.ax-fb-btn').forEach(function(b) { b.setAttribute('aria-pressed', String(b === btn)); });
+        el.querySelectorAll('.fb-btn').forEach(function(b) { b.setAttribute('aria-pressed', String(b === btn)); });
         fbStore(key, value);
         msg.textContent = value === 'up'
           ? 'ご回答ありがとうございました。今後の改善に役立てます。'
@@ -1954,7 +1755,7 @@
       resultsGrid.classList.remove('video-only');
       
       // 文言を変更
-      heroSub.textContent = currentLanguage === 'en' ? 'Search FAQs and support videos at once' : 'FAQとサポート動画を、まとめて探せます';
+      heroSub.textContent = 'FAQ・サポート動画をまとめて検索できます';
       emptyStateDesc.innerHTML = 'FAQ（よくある質問）とサポート動画を同時に検索します。<br>操作方法・トラブル対応など、気になるキーワードを入れてみましょう。';
     } else {
       // FAQ検索OFF: FAQセクションを非表示、動画のみ1カラム表示
@@ -1969,74 +1770,22 @@
 
     function showEmpty() {
     lastQuery = '';
-    document.body.classList.remove('ax-searched');
     document.getElementById('emptyState').style.display = '';
     document.getElementById('loadingState').style.display = 'none';
     document.getElementById('resultsArea').style.display = 'none';
   }
 
   function showLoading() {
-    document.body.classList.add('ax-searched');
     document.getElementById('emptyState').style.display = 'none';
     document.getElementById('loadingState').style.display = '';
     document.getElementById('resultsArea').style.display = 'none';
   }
 
   function showResults() {
-    document.body.classList.add('ax-searched');
     document.getElementById('emptyState').style.display = 'none';
     document.getElementById('loadingState').style.display = 'none';
     document.getElementById('resultsArea').style.display = '';
   }
-
-  // ================================================================
-  // 表示の補助（デザイン刷新で追加）
-  // ================================================================
-  // 検索語に一致した部分を <mark> で囲む（表示用。エスケープ済みの文字列に対して行う）
-  function highlightTerms(text, query) {
-    // 元の文字列のまま一致箇所で分割し、部分ごとにエスケープする（エスケープ後の「&amp;」等を壊さないため）
-    text = String(text || '');
-    var terms = String(query || '').split(/[\s\u3000]+/).filter(function(t) { return t.length > 1 || /[^\x00-\x7F]/.test(t); })   // 半角1文字（例:「t」）は強調しない
-      .map(function(t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); });
-    if (!terms.length) return esc(text);
-    try {
-      var parts = text.split(new RegExp('(' + terms.join('|') + ')', 'gi'));
-      return parts.map(function(part, i) { return i % 2 ? '<mark>' + esc(part) + '</mark>' : esc(part); }).join('');
-    } catch (e) { return esc(text); }
-  }
-
-  // クリックで開くカードを、キーボード（Tab で移動、Enter / スペースで開く）でも操作できるようにする
-  function makeKeyboardClickable(el) {
-    el.setAttribute('tabindex', '0');
-    el.setAttribute('role', 'button');
-    el.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
-    });
-  }
-
-  // キーワードの例（検索前の画面）。押すとその言葉で検索する。言葉はここで変更できる
-  var QUICK_WORDS = {
-    ja: ['パスワード', '起動しない', '印刷', 'DXF 変換', 'ライセンス', 'インストール'],
-    en: ['password', 'startup', 'print', 'DXF', 'license', 'install']
-  };
-  function renderQuickWords() {
-    var box = document.getElementById('axChips');
-    if (!box) return;
-    box.innerHTML = '';
-    (QUICK_WORDS[currentLanguage] || QUICK_WORDS.ja).forEach(function(w) {
-      var b = document.createElement('button');
-      b.type = 'button'; b.className = 'ax-chip'; b.textContent = w;
-      b.addEventListener('click', function() {
-        var input = document.getElementById('searchInput');
-        input.value = w;
-        document.getElementById('searchClear').style.display = 'block';
-        doSearch(w);
-        if (currentSearch) { currentSearch.flushOnReady = true; if (currentSearch.ready) flushSearchEvent(); }
-      });
-      box.appendChild(b);
-    });
-  }
-  document.addEventListener('DOMContentLoaded', renderQuickWords);
 
   // ================================================================
   // エスケープ
@@ -2157,7 +1906,7 @@
                  '<img src="' + url + '" alt="" class="faq-inline-image" loading="lazy" ' +
                       'onerror="handleFaqImageError(this)" ' +
                       'onclick="openImageLightbox(\'' + jsUrl + '\')">' +
-                 '<span class="faq-image-hint">クリックで拡大</span>' +
+                 '<span class="faq-image-hint">🔍 クリックで拡大</span>' +
                '</span>';
       }
 
