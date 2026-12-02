@@ -24,6 +24,7 @@ import hashlib
 from datetime import datetime, timezone, timedelta
 from datetime import date as _date   # 別名にして、既存コードやクエリ引数の名前とぶつからないようにする
 import threading
+import ipaddress   # 社内／社外の区別（IPアドレス範囲の判定）
 import asyncio
 import video_keywords   # 動画キーワードの自動生成（video_keywords.py参照）
 import geo_ip   # IPアドレス→国・都道府県（検索分析の「利用地域」用。geo_ip.py参照）
@@ -63,6 +64,9 @@ TITLE_WEIGHT = 0.4     # タイトル一致の重み（デフォルト: 40%）
 # 閾値未満でも検索結果に含める（質問・回答・手順・キーワードへの直接一致を優先）
 FAQ_KEYWORD_MATCH_MIN_SCORE = 0.3
 
+# ログ閲覧のランキング（人気キーワード・クリックランキング）で取得する最大順位
+RANKING_MAX = 100
+
 # 動画検索: タイトル・説明文・キーワード・文字起こしに検索語がそのまま含まれる時の一致度
 # （タイトル完全一致=1.0 と、語の一部だけの一致の間）
 TEXT_EXACT_MATCH_SCORE = 0.7
@@ -95,6 +99,8 @@ SEARCH_LOG_PATH  = DATA_DIR / "search_logs.csv"
 API_KEYS_PATH    = DATA_DIR / "api_keys.json"      # 外部システム連携用APIキー
 FAQ_HISTORY_PATH = DATA_DIR / "faq_history.json"   # FAQ変更履歴
 SEARCH_EVENTS_PATH = DATA_DIR / "search_events.jsonl"  # 検索実行ログ（追記専用）
+FEEDBACK_PATH = DATA_DIR / "feedback.jsonl"            # 「参考になった／ならなかった」の回答（追記専用）
+INTERNAL_NETWORKS_PATH = DATA_DIR / "internal_networks.json"  # 社内ネットワークのIPアドレス範囲（管理画面から設定）
 EVAL_CASES_PATH = DATA_DIR / "eval_cases.json"        # 精度計測: 手動で登録したテスト問題
 EVAL_HISTORY_PATH = DATA_DIR / "eval_history.json"    # 精度計測: 計測結果の履歴
 
@@ -1890,6 +1896,85 @@ async def delete_all_faqs(background_tasks: BackgroundTasks):
     background_tasks.add_task(reload_faq_data)
     return {"status": "deleted", "count": count}
 
+def _faq_as_doc(item: dict) -> dict:
+    """FAQを動画と同じキーワード生成の形に合わせる。
+    質問＝タイトル（3倍）、回答（概要）＝説明文（2倍）、手順・ヒント＝文字起こし（1倍）として数える"""
+    steps = item.get("steps") if item.get("steps") is not None else item.get("answer_steps")
+    steps_text = " ".join(str(x) for x in steps) if isinstance(steps, list) else str(steps or "")
+    return {"video_id": str(item.get("id") or item.get("faq_id") or ""), "language": item.get("language") or "ja",
+            "title": item.get("question") or "", "description": item.get("answer") or "",
+            "transcript": (steps_text + " " + str(item.get("note") or "")).strip()}
+
+def _generate_faq_keywords(items: List[dict], max_keywords: int = video_keywords.MAX_KEYWORDS) -> List[List[str]]:
+    """FAQのキーワードを作る。「他のFAQにどれだけ出る語か」は、保存済みの全FAQ＋渡されたFAQで判定する。"""
+    corpus: Dict[str, dict] = {}
+    for i, it in enumerate(flatten_faq_data(state.faq_data or {})):
+        corpus[str(it.get("id") or f"#{i}")] = _faq_as_doc(it)
+    docs = [_faq_as_doc(it) for it in items]
+    for i, d in enumerate(docs):
+        corpus[d["video_id"] or f"new#{i}"] = d       # 同じFAQは編集中の内容で数える
+    df, n = video_keywords.build_df(corpus.values())
+    return [video_keywords.generate(d, df, n, max_keywords) for d in docs]
+
+@app.post("/admin/api/faq/generate-keywords", dependencies=[Depends(verify_admin)])
+async def generate_faq_keywords(body: dict):
+    """FAQのキーワードを自動生成して返す（保存はしない。画面で確認・修正してから保存する）。
+    body: {"items": [{"id","language","question","answer","steps","note"}, ...]}"""
+    items = body.get("items")
+    if not isinstance(items, list) or not items:
+        raise HTTPException(400, "items（FAQの配列）を指定してください")
+    if len(items) > 5000:
+        raise HTTPException(400, "一度に生成できるのは5000件までです")
+    await state.ensure_faq_loaded()
+    items = [v if isinstance(v, dict) else {} for v in items]
+    t0 = time.time()
+    try:
+        result = await asyncio.to_thread(_generate_faq_keywords, items)
+    except Exception as e:
+        print(f"❌ FAQ keyword generation failed: {e}")
+        raise HTTPException(500, f"キーワードの生成に失敗しました: {e}")
+    method = "日本語解析" if ja_text.available() else "簡易方式（日本語解析が使えないため）"
+    print(f"🏷️ Generated FAQ keywords: {len(items)} items, {method}, {time.time() - t0:.1f}s")
+    return {"keywords": result, "method": method}
+
+def _kw_empty(item: dict) -> bool:
+    return not video_keywords.clean_keywords(item.get("keywords"))
+
+def _faq_raw_items(data: dict) -> List[dict]:
+    """faq.json の中のFAQ本体（保存される辞書そのもの）を形式A・Bどちらでも列挙する"""
+    if isinstance(data.get("faqs"), list):
+        return [x for x in data["faqs"] if isinstance(x, dict)]
+    out = []
+    for k, v in data.items():
+        if k != "meta" and isinstance(v, list):
+            out += [x for x in v if isinstance(x, dict)]
+    return out
+
+@app.post("/admin/api/faq/generate-keywords/missing", dependencies=[Depends(verify_admin)])
+async def generate_missing_faq_keywords(background_tasks: BackgroundTasks):
+    """キーワードが無いFAQすべてにキーワードを作って保存する（キーワードがあるFAQは変更しない）"""
+    await state.ensure_faq_loaded()
+    targets = [it for it in _faq_raw_items(state.faq_data) if _kw_empty(it)]
+    if not targets:
+        return {"status": "nothing", "target": 0, "generated": 0}
+    t0 = time.time()
+    try:
+        gen = await asyncio.to_thread(_generate_faq_keywords, targets)
+    except Exception as e:
+        print(f"❌ FAQ bulk keyword generation failed: {e}")
+        raise HTTPException(500, f"キーワードの生成に失敗しました（データは変更していません）: {e}")
+    made = 0
+    for it, kws in zip(targets, gen):
+        if kws:
+            it["keywords"] = kws
+            made += 1
+    if made:
+        save_faq_file(state.faq_data)
+        background_tasks.add_task(reload_faq_data)
+    method = "日本語解析" if ja_text.available() else "簡易方式（日本語解析が使えないため）"
+    print(f"🏷️ FAQ bulk keywords: {made}/{len(targets)} generated, {time.time() - t0:.1f}s")
+    return {"status": "ok", "target": len(targets), "generated": made, "method": method}
+
 @app.post("/admin/api/faq/import", dependencies=[Depends(verify_admin)])
 async def import_faqs(data: dict, background_tasks: BackgroundTasks):
     """FAQインポート（新規追加・更新のみ）"""
@@ -1904,6 +1989,7 @@ async def import_faqs(data: dict, background_tasks: BackgroundTasks):
     print(f"📋 Importing {len(imported_faqs)} FAQs")
     added_count = 0
     updated_count = 0
+    touched: List[dict] = []   # 追加・更新したFAQ（キーワード自動生成の対象を選ぶため）
     
     # faqs配列形式
     if "faqs" in state.faq_data and isinstance(state.faq_data["faqs"], list):
@@ -1930,13 +2016,18 @@ async def import_faqs(data: dict, background_tasks: BackgroundTasks):
                 # 更新
                 for i, existing in enumerate(state.faq_data["faqs"]):
                     if existing.get("id") == item_id:
+                        # ファイルにキーワードが無く、既存のFAQにある場合は引き継ぐ（手で直したキーワードを消さないため）
+                        if _kw_empty(normalized_item) and not _kw_empty(existing):
+                            normalized_item["keywords"] = existing.get("keywords")
                         state.faq_data["faqs"][i] = normalized_item
+                        touched.append(normalized_item)
                         updated_count += 1
                         print(f"   ✏️ Updated: {item_id}")
                         break
             else:
                 # 新規追加
                 state.faq_data["faqs"].append(normalized_item)
+                touched.append(normalized_item)
                 added_count += 1
                 print(f"   ➕ Added: {item_id}")
     else:
@@ -1960,14 +2051,33 @@ async def import_faqs(data: dict, background_tasks: BackgroundTasks):
             if isinstance(state.faq_data[category], list):
                 for i, existing in enumerate(state.faq_data[category]):
                     if existing.get("id") == item_id:
+                        if _kw_empty(imported_item) and not _kw_empty(existing):
+                            imported_item["keywords"] = existing.get("keywords")
                         state.faq_data[category][i] = imported_item
+                        touched.append(imported_item)
                         updated_count += 1
                         found = True
                         break
             
             if not found:
                 state.faq_data[category].append(imported_item)
+                touched.append(imported_item)
                 added_count += 1
+    
+    # キーワードが無いFAQは自動生成する（失敗しても取り込み自体は続ける）
+    kw_generated = 0
+    kw_error = None
+    need_kw = [it for it in touched if _kw_empty(it)]
+    if need_kw:
+        try:
+            gen = await asyncio.to_thread(_generate_faq_keywords, need_kw)
+            for it, kws in zip(need_kw, gen):
+                if kws:
+                    it["keywords"] = kws
+                    kw_generated += 1
+        except Exception as e:
+            kw_error = str(e)
+            print(f"⚠️ FAQ keyword generation during import failed (imported without keywords): {e}")
     
     save_faq_file(state.faq_data)
     
@@ -1976,7 +2086,9 @@ async def import_faqs(data: dict, background_tasks: BackgroundTasks):
         "status": "imported",
         "added": added_count,
         "updated": updated_count,
-        "total": added_count + updated_count
+        "total": added_count + updated_count,
+        "keywords_generated": kw_generated,
+        "keywords_error": kw_error,
     }
 
 @app.get("/admin/api/faq/export", dependencies=[Depends(verify_admin)])
@@ -3012,7 +3124,8 @@ async def log_search_api(log_data: dict):
 
 @app.get("/api/ranking/faq")
 async def get_faq_ranking(limit: int = 10):
-    """FAQクリックランキング（CSVログから集計）"""
+    """FAQクリックランキング（CSVログから集計）。limit は最大 RANKING_MAX（100）"""
+    limit = max(1, min(limit, RANKING_MAX))
     rows = parse_logs()
     counter = Counter(
         r["result_id"] for r in rows
@@ -3020,8 +3133,12 @@ async def get_faq_ranking(limit: int = 10):
     )
     await state.ensure_faq_loaded()
     ranking = []
-    for faq_id, count in counter.most_common(limit):
-        faq_item = next((item for item in state.faq_items_flat if item.get("id") == faq_id), None)
+    faq_by_id = {item.get("id"): item for item in state.faq_items_flat}
+    # 削除済みのFAQはとばすので、多めに見て limit 件そろえる
+    for faq_id, count in counter.most_common():
+        if len(ranking) >= limit:
+            break
+        faq_item = faq_by_id.get(faq_id)
         if faq_item:
             ranking.append({
                 "id": faq_id,
@@ -3033,7 +3150,8 @@ async def get_faq_ranking(limit: int = 10):
 
 @app.get("/api/ranking/video")
 async def get_video_ranking(limit: int = 10):
-    """動画クリックランキング（CSVログから集計）"""
+    """動画クリックランキング（CSVログから集計）。limit は最大 RANKING_MAX（100）"""
+    limit = max(1, min(limit, RANKING_MAX))
     rows = parse_logs()
     counter = Counter(
         r["result_id"] for r in rows
@@ -3041,8 +3159,11 @@ async def get_video_ranking(limit: int = 10):
     )
     await state.ensure_video_loaded()
     ranking = []
-    for video_id, count in counter.most_common(limit):
-        video_item = next((item for item in state.videos if item.get("video_id") == video_id), None)
+    vid_by_id = {item.get("video_id"): item for item in state.videos}
+    for video_id, count in counter.most_common():
+        if len(ranking) >= limit:
+            break
+        video_item = vid_by_id.get(video_id)
         if video_item:
             ranking.append({
                 "video_id": video_id,
@@ -3109,6 +3230,152 @@ def _geo_fields(request: Request) -> Dict[str, str]:
         print(f"⚠️ Geo lookup failed: {e}")
         return {"cc": "", "cn": "", "pref": ""}
 
+# ---------- 社内／社外の区別 ----------
+# 会社のインターネット出口のIPアドレス範囲（例: 203.0.113.0/24）を登録しておき、
+# 検索した人のIPがその範囲内なら「社内」として記録する。IPアドレス自体は保存しない。
+# ※ /api/config は誰でも読めるため、IPアドレス範囲は別ファイル・管理者専用APIで扱う。
+_internal_nets_cache: Dict[str, Any] = {"mtime": None, "nets": []}
+
+def _load_internal_networks() -> List[Any]:
+    try:
+        mt = INTERNAL_NETWORKS_PATH.stat().st_mtime if INTERNAL_NETWORKS_PATH.exists() else None
+        if mt != _internal_nets_cache["mtime"]:
+            nets = []
+            if mt is not None:
+                with open(INTERNAL_NETWORKS_PATH, "r", encoding="utf-8") as f:
+                    for v in (json.load(f).get("networks") or []):
+                        try:
+                            nets.append(ipaddress.ip_network(str(v).strip(), strict=False))
+                        except ValueError:
+                            print(f"⚠️ Invalid internal network ignored: {v}")
+            _internal_nets_cache.update(mtime=mt, nets=nets)
+    except Exception as e:
+        print(f"⚠️ Internal networks read failed: {e}")
+    return _internal_nets_cache["nets"]
+
+def _net_field(request: Request) -> Dict[str, str]:
+    """社内IPが登録されている時だけ "net": "in"(社内) / "out"(社外) を付ける。未登録なら何も付けない（＝未判定）"""
+    nets = _load_internal_networks()
+    if not nets:
+        return {}
+    try:
+        ip = geo_ip.client_ip(request)
+        if not ip:
+            return {"net": ""}
+        addr = ipaddress.ip_address(ip)
+        return {"net": "in" if any(addr in n for n in nets if n.version == addr.version) else "out"}
+    except Exception as e:
+        print(f"⚠️ Internal network check failed: {e}")
+        return {"net": ""}
+
+# 社内LAN用の番号（ここに入る検索は外から見えないため、登録しても意味がない）
+_LAN_NETS = [ipaddress.ip_network(x) for x in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10",
+    "fc00::/7", "fe80::/10", "::1/128")]
+
+@app.get("/admin/api/settings/internal-networks", dependencies=[Depends(verify_admin)])
+async def get_internal_networks():
+    data = {"networks": [], "updated_at": None}
+    if INTERNAL_NETWORKS_PATH.exists():
+        with open(INTERNAL_NETWORKS_PATH, "r", encoding="utf-8") as f:
+            data.update(json.load(f))
+    return data
+
+@app.put("/admin/api/settings/internal-networks", dependencies=[Depends(verify_admin)])
+async def put_internal_networks(body: dict):
+    """社内ネットワークの登録。1行1件（IPアドレス 203.0.113.10 または範囲 203.0.113.0/24）"""
+    raw = body.get("networks") or []
+    if isinstance(raw, str):
+        raw = re.split(r"[\s,、]+", raw)
+    nets, errors = [], []
+    for v in raw:
+        v = str(v).strip()
+        if not v:
+            continue
+        try:
+            n = ipaddress.ip_network(v, strict=False)
+        except ValueError:
+            errors.append(v)
+            continue
+        if any(n.version == lan.version and n.subnet_of(lan) for lan in _LAN_NETS):
+            errors.append(f"{v}（社内LANの番号です。インターネット側のIPアドレスを指定してください）")
+            continue
+        nets.append(str(n))
+    if errors:
+        raise HTTPException(400, "正しくないIPアドレスがあります: " + " / ".join(errors))
+    if len(nets) > 200:
+        raise HTTPException(400, "登録できるのは200件までです")
+    data = {"networks": sorted(set(nets), key=nets.index), "updated_at": datetime.now(JST).isoformat(timespec="seconds")}
+    tmp = INTERNAL_NETWORKS_PATH.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, INTERNAL_NETWORKS_PATH)
+    print(f"🏢 Internal networks updated: {len(nets)} entries")
+    return data
+
+
+# ---------- 「参考になった／参考にならなかった」 ----------
+# 1人（ブラウザごとの匿名の番号）× 1件につき最新の回答だけを数える（押し直しは上書き、連打は1票）
+_feedback_lock = threading.Lock()
+_feedback_cache: Dict[str, Any] = {"key": None, "data": None}
+
+@app.post("/api/feedback")
+async def post_feedback(body: dict, request: Request):
+    """お客様画面から呼ばれる。body: {"type": "faq"|"video", "id", "value": "up"|"down", "voter", "query"}"""
+    try:
+        kind = str(body.get("type") or "")
+        item_id = str(body.get("id") or "")[:100]
+        value = str(body.get("value") or "")
+        voter = str(body.get("voter") or "")
+        if kind not in ("faq", "video") or not item_id or value not in ("up", "down") or not _SID_RE.match(voter):
+            return {"status": "ignored"}
+        # 存在しないFAQ・動画への回答は記録しない（いたずら・古い画面からの送信）
+        if kind == "faq" and state.faq_loaded and item_id not in {i.get("id") for i in state.faq_items_flat}:
+            return {"status": "ignored"}
+        if kind == "video" and state.video_loaded and item_id not in {v.get("video_id") for v in state.videos}:
+            return {"status": "ignored"}
+        if not _event_rate_ok("fb:" + (geo_ip.client_ip(request) or (request.client.host if request.client else "unknown"))):
+            return {"status": "rate_limited"}
+        line = json.dumps({"t": datetime.now(timezone.utc).isoformat(), "type": kind, "id": item_id,
+                           "v": 1 if value == "up" else -1, "voter": voter,
+                           "q": re.sub(r"\s+", " ", str(body.get("query") or "")).strip()[:200]},
+                          ensure_ascii=False, separators=(",", ":"))
+        with _feedback_lock:
+            with open(FEEDBACK_PATH, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+    except Exception as e:
+        print(f"⚠️ Feedback write failed: {e}")
+        return {"status": "error"}
+    return {"status": "logged"}
+
+def feedback_summary() -> Dict[str, Dict[str, Dict[str, int]]]:
+    """{"faq": {id: {"up": n, "down": m}}, "video": {...}}。ファイルが変わった時だけ集計し直す"""
+    if not FEEDBACK_PATH.exists():
+        return {"faq": {}, "video": {}}
+    st = FEEDBACK_PATH.stat()
+    key = (st.st_mtime, st.st_size)
+    if _feedback_cache["key"] == key:
+        return _feedback_cache["data"]
+    latest: Dict[tuple, int] = {}
+    with open(FEEDBACK_PATH, "r", encoding="utf-8") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+                latest[(e["type"], e["id"], e["voter"])] = 1 if e["v"] > 0 else -1
+            except Exception:
+                continue   # 壊れた行は飛ばす
+    out: Dict[str, Dict[str, Dict[str, int]]] = {"faq": {}, "video": {}}
+    for (kind, item_id, _), v in latest.items():
+        c = out.setdefault(kind, {}).setdefault(item_id, {"up": 0, "down": 0})
+        c["up" if v > 0 else "down"] += 1
+    _feedback_cache.update(key=key, data=out)
+    return out
+
+@app.get("/admin/api/feedback/summary", dependencies=[Depends(verify_admin)])
+async def get_feedback_summary():
+    return await asyncio.to_thread(feedback_summary)
+
+
 @app.post("/api/search_event")
 async def log_search_event(body: dict, request: Request):
     """検索実行の記録（お客様画面から、検索が落ち着いた時に1回だけ呼ばれる）"""
@@ -3127,6 +3394,7 @@ async def log_search_event(body: dict, request: Request):
             "v": _to_count(body.get("video_count")),
             "lang": str(body.get("language") or "")[:5],
             **_geo_fields(request),
+            **_net_field(request),
         })
     except Exception as e:
         print(f"⚠️ Search event write failed: {e}")
@@ -3180,6 +3448,8 @@ def _read_search_searches() -> List[Dict[str, Any]]:
                             "faq": e.get("f"), "video": e.get("v"), "lang": e.get("lang", ""),
                             # 地域: 記録前のデータは None（「記録なし」）、調べて分からなかった時は ""（「不明」）
                             "cc": e.get("cc"), "cn": e.get("cn", ""), "pref": e.get("pref", ""),
+                            # 社内/社外: "in" / "out"。社内IPを登録する前の検索は None（未判定）
+                            "net": e.get("net"),
                         }
                     elif "c" in e:
                         clicks.setdefault(sid, set()).add(e["c"])
@@ -3292,10 +3562,13 @@ def _jp_holidays(d_from: _date, d_to: _date) -> Dict[_date, str]:
         print(f"⚠️ Holiday lookup failed (weekends only): {e}")
         return {}
 
-def build_geo_period(unit: str, start: str) -> Dict[str, Any]:
-    """利用地域を月毎（1日〜月末）または週毎（月曜〜日曜）に集計する。"""
+def build_geo_period(unit: str, start: str, net: str = "all") -> Dict[str, Any]:
+    """利用地域を月毎（1日〜月末）または週毎（月曜〜日曜）に集計する。
+    net: "all"=すべて / "out"=社外のみ / "in"=社内のみ（社内IPを登録した後の検索だけが判定対象）"""
     if unit not in ("month", "week"):
         raise HTTPException(400, "unit は month または week を指定してください")
+    if net not in ("all", "in", "out"):
+        raise HTTPException(400, "net は all / in / out を指定してください")
     base = _parse_ymd(start, "start") if start else datetime.now(JST).date()
     if unit == "month":
         d_from = base.replace(day=1)
@@ -3314,9 +3587,16 @@ def build_geo_period(unit: str, start: str) -> Dict[str, Any]:
     data_start = min((s["dt"].date() for s in all_searches), default=None)
     hol = _jp_holidays(d_from, d_to)
     today = datetime.now(JST).date()
+    # 社内／社外の件数（絞り込み前の期間全体）
+    net_counts = {"out": 0, "in": 0, "unknown": 0}
+    for s in cur:
+        net_counts[s.get("net") if s.get("net") in ("in", "out") else "unknown"] += 1
+    if net != "all":
+        cur = [s for s in cur if s.get("net") == net]
     g = _geo_summary(cur, days)
     g.update({
         "unit": unit, "label": label, "from": d_from.isoformat(), "to": d_to.isoformat(),
+        "net": net, "net_counts": net_counts, "internal_networks_set": bool(_load_internal_networks()),
         "prev": prv.isoformat() if data_start and data_start < d_from else None,
         "next": nxt.isoformat() if nxt <= today else None,
         "day_list": [{"date": d.isoformat(), "dow": d.weekday(), "holiday": hol.get(d, ""), "future": d > today} for d in days],
@@ -3382,7 +3662,7 @@ async def build_search_analytics(date_from: str = "", date_to: str = "") -> Dict
             "last_seen": g["last_seen"],
         }
     rows = [brief(g) for g in groups.values()]
-    top_queries = sorted(rows, key=lambda r: (-r["count"], r["query"]))[:50]
+    top_queries = sorted(rows, key=lambda r: (-r["count"], r["query"]))[:RANKING_MAX]
     zero_hit = sorted([r for r in rows if r["faq_zero"] or r["video_zero"]],
                       key=lambda r: (-(r["both_zero"] or 0), -r["count"], r["query"]))[:200]
     # クリックなし: ヒットはあったのにクリックされなかった検索が1回以上あるキーワード
@@ -3413,9 +3693,9 @@ async def build_search_analytics(date_from: str = "", date_to: str = "") -> Dict
     faq_by_id = {i.get("id"): i for i in state.faq_items_flat}
     vid_by_id = {v.get("video_id"): v for v in state.videos}
     faq_ranking = [{"id": k, "question": faq_by_id[k].get("question", ""), "category": faq_by_id[k].get("category", ""),
-                    "click_count": c} for k, c in faq_counter.most_common(30) if k in faq_by_id][:10]
+                    "click_count": c} for k, c in faq_counter.most_common() if k in faq_by_id][:RANKING_MAX]
     video_ranking = [{"video_id": k, "title": vid_by_id[k].get("title", ""), "click_count": c}
-                     for k, c in vid_counter.most_common(30) if k in vid_by_id][:10]
+                     for k, c in vid_counter.most_common() if k in vid_by_id][:RANKING_MAX]
 
     return {
         "geo": _geo_summary(cur),
@@ -3430,9 +3710,9 @@ async def build_search_analytics(date_from: str = "", date_to: str = "") -> Dict
     }
 
 @app.get("/admin/api/analytics/geo", dependencies=[Depends(verify_admin)])
-async def analytics_geo(unit: str = Query("month"), start: str = Query("")):
-    """利用地域（月毎・週毎）。start は期間内の任意の日（省略時は今月／今週）"""
-    return await asyncio.to_thread(build_geo_period, unit, start)
+async def analytics_geo(unit: str = Query("month"), start: str = Query(""), net: str = Query("all")):
+    """利用地域（月毎・週毎）。start は期間内の任意の日（省略時は今月／今週）。net は all / out(社外) / in(社内)"""
+    return await asyncio.to_thread(build_geo_period, unit, start, net)
 
 @app.get("/admin/api/analytics/overview", dependencies=[Depends(verify_admin)])
 async def analytics_overview(date_from: str = Query("", alias="from"), date_to: str = Query("", alias="to")):
@@ -3513,7 +3793,7 @@ def build_report_xlsx(a: Dict[str, Any]) -> bytes:
         ws2.cell(row=i + 2, column=5, value=n)
     sheet("人気キーワードTOP50", ["キーワード", "検索回数", "クリックあり", "クリック率(%)", "平均FAQ件数", "平均動画件数"],
           [[r["query"], r["count"], r["clicked"], r["click_rate"], r["avg_faq_hits"] if r["avg_faq_hits"] is not None else "-", r["avg_video_hits"]]
-           for r in a["top_queries"]], [40, 12, 14, 14, 14, 14])
+           for r in a["top_queries"][:50]], [40, 12, 14, 14, 14, 14])
     sheet("ヒットなしキーワード", ["キーワード", "検索回数", "FAQ0件", "動画0件", "両方0件", "最終検索日時"],
           [[r["query"], r["count"], r["faq_zero"], r["video_zero"], r["both_zero"], r["last_seen"]] for r in a["zero_hit"]],
           [40, 12, 10, 10, 10, 20])
@@ -3521,9 +3801,9 @@ def build_report_xlsx(a: Dict[str, Any]) -> bytes:
           [[r["query"], r["no_click"], r["count"], r["avg_faq_hits"] if r["avg_faq_hits"] is not None else "-", r["avg_video_hits"], r["last_seen"]]
            for r in a["no_click"]], [40, 20, 12, 14, 14, 20])
     sheet("FAQクリックランキング", ["順位", "FAQ ID", "質問", "カテゴリ", "クリック数"],
-          [[i + 1, r["id"], r["question"], r["category"], r["click_count"]] for i, r in enumerate(a["faq_ranking"])], [8, 18, 60, 18, 12])
+          [[i + 1, r["id"], r["question"], r["category"], r["click_count"]] for i, r in enumerate(a["faq_ranking"][:10])], [8, 18, 60, 18, 12])
     sheet("動画クリックランキング", ["順位", "動画ID", "タイトル", "クリック数"],
-          [[i + 1, r["video_id"], r["title"], r["click_count"]] for i, r in enumerate(a["video_ranking"])], [8, 16, 70, 12])
+          [[i + 1, r["video_id"], r["title"], r["click_count"]] for i, r in enumerate(a["video_ranking"][:10])], [8, 16, 70, 12])
 
     buf = io.BytesIO()
     wb.save(buf)
