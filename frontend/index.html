@@ -525,6 +525,15 @@
       padding-right: 32px;
     }
 
+    /* FAQのID（当社のメンテナンス用）。目立たない小さな文字で、ダブルクリックでまとめて選択・コピーできる */
+    .lb-faq-id {
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--text-muted);
+      letter-spacing: 0.02em;
+    }
+    .lb-faq-id-value { user-select: all; -webkit-user-select: all; }
+
     .lb-faq-body { padding: 20px 24px 24px; }
 
     /* Answer section */
@@ -995,6 +1004,7 @@
       <button class="lightbox-close" id="faqLbClose">✕</button>
       <div class="lb-faq-header">
         <div class="lb-question" id="lbQuestion"></div>
+        <div class="lb-faq-id" id="lbFaqId" style="display:none;">ID: <span class="lb-faq-id-value" id="lbFaqIdValue"></span></div>
       </div>
       <div class="lb-faq-body">
         <div class="lb-answer-section" id="lbAnswerSection" style="display:none;">
@@ -1484,6 +1494,11 @@
   // ================================================================
   function openFaqLb(item) {
     document.getElementById('lbQuestion').textContent = item.question || '';
+
+    // FAQのID（当社のメンテナンス用）。IDが無いFAQでは何も表示しない
+    var faqId = String(item.id || '').trim();
+    document.getElementById('lbFaqIdValue').textContent = faqId;
+    document.getElementById('lbFaqId').style.display = faqId ? '' : 'none';
 
     // 回答の表示
     var answerSection = document.getElementById('lbAnswerSection');
