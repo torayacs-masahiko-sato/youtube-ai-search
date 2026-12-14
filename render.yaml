@@ -14,6 +14,21 @@ services:
         sync: false
       - key: DATA_DIR
         value: /data        # Persistent DiskのマウントパスをDATA_DIRで渡す
+      # ---- 配布ファイルの保存先（段階1: R2移行）----
+      # local: Disk に保存（未設定時もlocal） / r2: Cloudflare R2 に保存し、ダウンロードはR2から直接届ける
+      # 切り替えはRenderの画面（Environment）で行う
+      - key: FILE_STORAGE
+        sync: false
+      - key: R2_ACCOUNT_ID          # CloudflareのアカウントID
+        sync: false
+      - key: R2_ACCESS_KEY_ID       # R2のAPIトークン（アクセスキーID）
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY   # R2のAPIトークン（シークレット）。画面以外に書かない
+        sync: false
+      - key: R2_BUCKET              # バケット名
+        sync: false
+      - key: FILE_URL_EXPIRES_SECONDS   # 一時URLの有効期限（秒）
+        value: "600"
     disk:
       name: toray-acs-data
       mountPath: /data      # Diskのマウントパス

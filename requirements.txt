@@ -12,3 +12,4 @@ fugashi==1.5.2
 unidic-lite==1.0.8
 maxminddb==2.6.2
 jpholiday==1.0.3
+boto3>=1.36,<2
