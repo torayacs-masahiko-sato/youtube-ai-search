@@ -7,6 +7,7 @@
 
 from fastapi import FastAPI, Query, HTTPException, Depends, BackgroundTasks, UploadFile, File, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import auth_utils as au  # 管理画面の多要素認証・パスワードハッシュ等（auth_utils.py）
@@ -1218,6 +1219,41 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# --------------------------------------------
+# 応答の圧縮（gzip）【段階0: 通信量の削減 2026-12】
+# --------------------------------------------
+# JSON・HTML・CSS・JSを圧縮して返し、Renderの外向き通信量を減らす。
+# ブラウザが自動で元に戻すため、画面の見た目や動きは変わらない。
+# ただし /files/（マニュアル・ツール・インストーラーの配布）は対象外にする。
+#   - ZIP・EXE・PDFなどは元々圧縮されていて、ほとんど小さくならない
+#   - 大きいファイルを毎回圧縮するとCPUを使い、検索が遅くなる恐れがある
+GZIP_MINIMUM_SIZE = 1000              # これより小さい応答は圧縮しない（圧縮の手間の方が大きいため）
+GZIP_EXCLUDE_PREFIXES = ("/files/",)  # 圧縮しないURLの先頭部分
+
+
+class SelectiveGZipMiddleware:
+    """指定したURL以外の応答をgzip圧縮するミドルウェア。
+
+    FastAPI標準のGZipMiddlewareには「除外するURL」の指定がないため、
+    URLを見て、圧縮するときだけ標準のGZipMiddlewareに渡す。
+    """
+
+    def __init__(self, app, minimum_size: int = GZIP_MINIMUM_SIZE,
+                 exclude_prefixes: tuple = GZIP_EXCLUDE_PREFIXES):
+        self.app = app
+        # compresslevel=6: 圧縮率と処理の軽さのバランスがよい値（標準の9はCPU負荷が高い）
+        self.gzip_app = GZipMiddleware(app, minimum_size=minimum_size, compresslevel=6)
+        self.exclude_prefixes = exclude_prefixes
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and str(scope.get("path", "")).startswith(self.exclude_prefixes):
+            await self.app(scope, receive, send)        # 圧縮せずにそのまま返す
+        else:
+            await self.gzip_app(scope, receive, send)   # 圧縮して返す（ブラウザがgzip対応の場合のみ）
+
+
+app.add_middleware(SelectiveGZipMiddleware)
+
 # ============================================
 # ãƒ˜ãƒ«ã‚¹ãƒã‚§ãƒƒã‚¯
 # ============================================
@@ -1351,6 +1387,12 @@ def video_search_core(query: str, language: Optional[str], config: Dict[str, Any
     return results
 
 
+def _without_transcript(video: Dict[str, Any]) -> Dict[str, Any]:
+    """検索結果として返す動画データから、文字起こしの全文（transcript）を除く。
+    元のデータ（state上の動画データ）は変更しない（コピーを返す）。"""
+    return {k: v for k, v in video.items() if k != "transcript"}
+
+
 @app.get("/search")
 async def search_videos(
     query: str = Query(..., min_length=1),
@@ -1381,7 +1423,11 @@ async def search_videos(
     results = video_search_core(query, language, config, offset_limit=offset + limit)
 
     total = len(results)
-    items = results[offset:offset + limit]
+    # 【段階0: 通信量の削減 2026-12】
+    # 文字起こしの全文（transcript）は検索の計算にだけ使い、画面では表示しないため返さない。
+    # 1件で数千〜数万文字あり、1回の検索で最大50件分を送っていたため通信量の大きな原因になっていた。
+    # （お客様画面・管理画面の検索テストとも transcript は使っていないことを確認済み）
+    items = [_without_transcript(v) for v in results[offset:offset + limit]]
     has_more = (offset + limit) < total
 
     if results:
