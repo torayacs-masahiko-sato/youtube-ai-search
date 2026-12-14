@@ -73,7 +73,7 @@
 
     /* URLコピー */
     .url-box { display: flex; align-items: center; gap: 6px; }
-    .url-text { font-size: 11px; color: var(--brand); background: var(--brand-light); padding: 3px 8px; border-radius: 4px; font-family: monospace; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .url-text { font-size: 11px; color: var(--brand); background: var(--brand-light); padding: 3px 8px; border-radius: 4px; font-family: monospace; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .copy-btn { background: none; border: none; cursor: pointer; font-size: 14px; padding: 2px 4px; border-radius: 4px; transition: background 0.2s; }
     .copy-btn:hover { background: var(--border); }
 
@@ -104,6 +104,21 @@
     .badge-exe { background: #eff6ff; color: #2563eb; }
     .badge-doc { background: #f0fdf4; color: #16a34a; }
     .badge-other { background: #f9fafb; color: var(--text-muted); }
+
+    /* 段階1: 保存先・公開範囲・R2へのコピー */
+    .notice { border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; font-size: 13px; line-height: 1.7; display: none; }
+    .notice-warn { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; }
+    .notice-info { background: var(--brand-light); border: 1px solid #bfd6f6; color: #1e3a8a; }
+    .vis-select { font-family: inherit; font-size: 12px; padding: 4px 6px; border-radius: 6px; border: 1.5px solid var(--border); background: #fff; }
+    .vis-select.internal { border-color: #f59e0b; background: #fffbeb; color: #92400e; font-weight: 600; }
+    .upload-options { display: flex; align-items: center; gap: 8px; margin: -8px 0 20px; font-size: 13px; color: var(--text-muted); }
+    .dl-count { font-variant-numeric: tabular-nums; color: var(--text-muted); text-align: right; }
+    th, .nowrap, .file-size, .dl-count { white-space: nowrap; }
+    #fileList { overflow-x: auto; }   /* 画面が狭いときは表を横スクロール（操作列が切れないように） */
+    .migrate-panel { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; margin-bottom: 20px; display: none; }
+    .migrate-panel h3 { font-size: 14px; margin-bottom: 6px; }
+    .migrate-panel p { font-size: 12px; color: var(--text-muted); line-height: 1.7; margin-bottom: 10px; }
+    .migrate-result { font-size: 12px; margin-top: 10px; line-height: 1.7; white-space: pre-wrap; }
   </style>
   <script src="/admin/static/auth.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -155,6 +170,24 @@
         <div class="storage-label">合計サイズ</div>
         <div class="storage-usage" id="totalSize">読み込み中...</div>
       </div>
+      <div class="storage-info">
+        <div class="storage-label">保存先</div>
+        <div class="storage-usage" id="storageLabel">読み込み中...</div>
+      </div>
+    </div>
+
+    <!-- 保存先・社内ネットワークに関するお知らせ -->
+    <div class="notice notice-warn" id="storageWarning"></div>
+    <div class="notice notice-info" id="storageNote"></div>
+
+    <!-- Disk → R2 のコピー（R2の設定が済んでいる時だけ表示） -->
+    <div class="migrate-panel" id="migratePanel">
+      <h3>Disk のファイルを Cloudflare R2 へコピー</h3>
+      <p>Render の Disk にあるファイルを R2 にコピーします。Disk のファイルは消えません。同じ名前・同じサイズのファイルが R2 にあれば飛ばすので、何度実行しても安全です。<br>
+        手順：①「コピー内容を確認」→ ②「コピーを開始」→ ③ Render で FILE_STORAGE を r2 に変更 → ④ 切り替え後にもう一度コピー（切り替えの間に追加されたファイルの分）</p>
+      <button class="btn btn-outline btn-sm" id="planBtn" onclick="planMigration()">コピー内容を確認</button>
+      <button class="btn btn-primary btn-sm" id="startBtn" onclick="startMigration()" disabled>コピーを開始</button>
+      <div class="migrate-result" id="migrateResult"></div>
     </div>
 
     <!-- ドロップゾーン -->
@@ -164,6 +197,13 @@
       <div class="drop-zone-sub">PDF、Word、Excel、ZIP、EXE など全形式対応</div>
     </div>
     <input type="file" id="fileInput" style="display:none" onchange="uploadFiles(this.files)" multiple>
+    <div class="upload-options">
+      <label for="uploadVisibility">アップロード時の公開範囲：</label>
+      <select id="uploadVisibility" class="vis-select">
+        <option value="public">公開（お客様もダウンロード可）</option>
+        <option value="internal">社内限定（社内ネットワークからのみ）</option>
+      </select>
+    </div>
 
     <!-- アップロード進捗 -->
     <div class="upload-progress" id="uploadProgress">
@@ -255,6 +295,7 @@
         allFiles = data.files || [];
         renderFiles(allFiles);
         updateStorageInfo(allFiles);
+        renderStorageNotices(data.storage || {}, data.meta_error);
       } catch (error) {
         document.getElementById('fileList').innerHTML =
           '<div class="empty-state"><div class="empty-state-icon">⚠️</div>' +
@@ -267,6 +308,137 @@
       document.getElementById('totalCount').textContent = files.length + ' ファイル';
       var totalBytes = files.reduce(function(sum, f) { return sum + f.size; }, 0);
       document.getElementById('totalSize').textContent = formatBytes(totalBytes);
+    }
+
+    // 保存先・社内ネットワークのお知らせ（段階1）
+    var storageInfo = {};
+    function renderStorageNotices(info, metaError) {
+      storageInfo = info;
+      document.getElementById('storageLabel').textContent = info.label || '-';
+      var warn = [];
+      if (info.warning) warn.push('⚠️ ' + info.warning);
+      if (metaError) warn.push('⚠️ ファイル台帳（files_meta.json）を読み込めません。公開範囲がすべて「公開」扱いになっています: ' + metaError);
+      if (!info.internal_networks_set && allFiles.some(function(f) { return f.visibility === 'internal'; })) {
+        warn.push('⚠️ 社内ネットワークが未登録のため、社内限定のファイルは誰もダウンロードできません。管理画面の設定で社内ネットワーク（IPアドレス範囲）を登録してください。');
+      }
+      var w = document.getElementById('storageWarning');
+      w.innerHTML = warn.map(escHtml).join('<br>');
+      w.style.display = warn.length ? 'block' : 'none';
+
+      var note = [];
+      if (info.backend === 'r2') {
+        note.push('ダウンロードは Cloudflare R2 から直接届きます（Render の通信量になりません）。FAQ に貼る URL はこれまでと同じです。一時URLの有効期限：' + Math.round((info.url_expires_seconds || 600) / 60) + '分');
+      }
+      if (info.internal_networks_set) {
+        note.push('今お使いの端末は「' + (info.you_are_internal ? '社内' : '社外') + '」と判定されています（社内限定ファイルの確認用）。');
+      }
+      var n = document.getElementById('storageNote');
+      n.innerHTML = note.map(escHtml).join('<br>');
+      n.style.display = note.length ? 'block' : 'none';
+
+      document.getElementById('migratePanel').style.display = info.r2_configured ? 'block' : 'none';
+    }
+
+    // 公開範囲の変更
+    async function changeVisibility(sel, category, filename) {
+      var vis = sel.value;
+      var label = vis === 'internal' ? '社内限定（社内ネットワークからのみ）' : '公開（お客様もダウンロード可）';
+      if (!confirm(filename + ' の公開範囲を「' + label + '」に変更しますか？')) { loadFiles(); return; }
+      try {
+        var res = await fetch('/admin/api/files/' + category + '/' + encodeURIComponent(filename) + '/visibility', {
+          method: 'PUT',
+          headers: { 'Authorization': getAuthHeader(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ visibility: vis })
+        });
+        var data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '変更失敗');
+        if (data.warning) alert(data.warning);
+      } catch (error) {
+        alert('公開範囲の変更エラー: ' + error.message);
+      }
+      loadFiles();
+    }
+
+    // 中身を確認（社内限定ファイルも社外から開けるよう、管理者用のURLを取得して開く）
+    async function openFile(category, filename) {
+      var win = window.open('about:blank', '_blank');
+      try {
+        var res = await fetch('/admin/api/files/' + category + '/' + encodeURIComponent(filename) + '/link', {
+          headers: { 'Authorization': getAuthHeader() }
+        });
+        var data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '取得失敗');
+        win.location.href = data.url;
+      } catch (error) {
+        win.close();
+        alert('ファイルを開けませんでした: ' + error.message);
+      }
+    }
+
+    // Disk → R2 のコピー
+    function describePlan(p) {
+      var copy = p.items.filter(function(i) { return i.action !== 'skip'; });
+      var lines = ['対象 ' + p.total + ' 件：コピーする ' + copy.length + ' 件（' + formatBytes(p.bytes_to_copy) + '）／コピー済み ' + p.skipped + ' 件'];
+      copy.slice(0, 20).forEach(function(i) {
+        lines.push('・' + i.category + '/' + i.filename + '（' + formatBytes(i.size) + (i.action === 'overwrite' ? '・サイズが違うため上書き' : '') + '）');
+      });
+      if (copy.length > 20) lines.push('ほか ' + (copy.length - 20) + ' 件');
+      return lines.join('\n');
+    }
+
+    async function planMigration() {
+      var out = document.getElementById('migrateResult');
+      out.textContent = '確認中...';
+      try {
+        var res = await fetch('/admin/api/files-migrate/plan', { headers: { 'Authorization': getAuthHeader() } });
+        var data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '確認失敗');
+        out.textContent = describePlan(data);
+        document.getElementById('startBtn').disabled = (data.total - data.skipped) === 0;
+      } catch (error) {
+        out.textContent = '⚠️ ' + error.message;
+      }
+    }
+
+    async function startMigration() {
+      if (!confirm('Disk のファイルを R2 にコピーします。よろしいですか？\n（Disk のファイルは消えません）')) return;
+      document.getElementById('startBtn').disabled = true;
+      document.getElementById('planBtn').disabled = true;
+      try {
+        var res = await fetch('/admin/api/files-migrate/start', { method: 'POST', headers: { 'Authorization': getAuthHeader() } });
+        var data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '開始失敗');
+        pollMigration();
+      } catch (error) {
+        document.getElementById('migrateResult').textContent = '⚠️ ' + error.message;
+        document.getElementById('planBtn').disabled = false;
+      }
+    }
+
+    async function pollMigration() {
+      var out = document.getElementById('migrateResult');
+      try {
+        var res = await fetch('/admin/api/files-migrate/status', { headers: { 'Authorization': getAuthHeader() } });
+        var s = await res.json();
+        if (s.running) {
+          var p = s.progress;
+          out.textContent = 'コピー中... ' + (p ? (p.done + ' / ' + p.total + '　' + p.current) : '準備中');
+          setTimeout(pollMigration, 2000);
+          return;
+        }
+        document.getElementById('planBtn').disabled = false;
+        if (s.error) { out.textContent = '⚠️ コピーに失敗しました: ' + s.error; return; }
+        var r = s.result || {};
+        var lines = ['✅ 完了：コピー ' + (r.copied || 0) + ' 件／コピー済みで飛ばした ' + (r.skipped || 0) + ' 件／失敗 ' + (r.failed || 0) + ' 件'];
+        (r.items || []).filter(function(i) { return i.result && i.result !== 'ok'; }).forEach(function(i) {
+          lines.push('・' + i.category + '/' + i.filename + '：' + i.result);
+        });
+        if (r.failed) lines.push('失敗したファイルは「コピー内容を確認」→「コピーを開始」でもう一度コピーできます。');
+        out.textContent = lines.join('\n');
+      } catch (error) {
+        out.textContent = '⚠️ 進み具合を取得できませんでした: ' + error.message;
+        document.getElementById('planBtn').disabled = false;
+      }
     }
 
     function formatBytes(bytes) {
@@ -294,29 +466,38 @@
         '<th>ファイル名</th>' +
         '<th>カテゴリ</th>' +
         '<th>サイズ</th>' +
+        '<th>公開範囲</th>' +
+        '<th style="text-align:right">DL数</th>' +
         '<th>更新日時</th>' +
         '<th>URL</th>' +
         '<th style="text-align:right">操作</th>' +
         '</tr></thead><tbody>';
 
       files.forEach(function(f) {
+        var catJs = escHtml(f.category), nameJs = escHtml(f.filename).replace(/'/g, "\\'");
         html += '<tr>' +
           '<td><span class="file-icon">' + fileIcon(f.filename) + '</span>' +
           '<span class="file-name">' + escHtml(f.filename) + '</span>&nbsp;' +
           fileBadge(f.filename) + '</td>' +
-          '<td>' + escHtml(f.category_label) + '</td>' +
+          '<td class="nowrap">' + escHtml(f.category_label) + '</td>' +
           '<td class="file-size">' + escHtml(f.size_label) + '</td>' +
-          '<td class="file-date">' + formatDate(f.modified) + '</td>' +
+          '<td><select class="vis-select' + (f.visibility === 'internal' ? ' internal' : '') + '" ' +
+            'onchange="changeVisibility(this, \'' + catJs + '\', \'' + nameJs + '\')">' +
+            '<option value="public"' + (f.visibility !== 'internal' ? ' selected' : '') + '>公開</option>' +
+            '<option value="internal"' + (f.visibility === 'internal' ? ' selected' : '') + '>社内限定</option>' +
+          '</select></td>' +
+          '<td class="dl-count">' + (f.downloads || 0) + '</td>' +
+          '<td class="file-date">' + (f.modified ? formatDate(f.modified) : '-') + '</td>' +
           '<td>' +
             '<div class="url-box">' +
               '<span class="url-text" title="' + escHtml(f.url) + '">' + escHtml(f.url) + '</span>' +
-              '<button class="copy-btn" onclick="copyUrl(\'' + escHtml(f.url) + '\')" title="URLをコピー">📋</button>' +
-              '<a href="' + escHtml(f.url) + '" target="_blank" style="font-size:14px;text-decoration:none" title="開く">🔗</a>' +
+              '<button class="copy-btn" onclick="copyUrl(\'' + escHtml(f.url).replace(/'/g, "\\'") + '\')" title="URLをコピー">📋</button>' +
+              '<button class="copy-btn" onclick="openFile(\'' + catJs + '\', \'' + nameJs + '\')" title="開く">🔗</button>' +
             '</div>' +
           '</td>' +
           '<td style="text-align:right">' +
             '<button class="btn btn-danger btn-sm" onclick="deleteFile(\'' +
-            escHtml(f.category) + '\',\'' + escHtml(f.filename) + '\')">削除</button>' +
+            catJs + '\',\'' + nameJs + '\')">削除</button>' +
           '</td>' +
           '</tr>';
       });
@@ -366,8 +547,9 @@
         try {
           var formData = new FormData();
           formData.append('file', file);
+          var visibility = document.getElementById('uploadVisibility').value;
 
-          var response = await fetch('/admin/api/files/' + category, {
+          var response = await fetch('/admin/api/files/' + category + '?visibility=' + visibility, {
             method: 'POST',
             headers: { 'Authorization': getAuthHeader() },
             body: formData
@@ -377,12 +559,15 @@
             if (!confirm(file.name + ' は既に存在します。上書きしますか？')) {
               continue;
             }
+            // 上書きの場合は、これまでの公開範囲を引き継ぐ（うっかり公開・非公開が変わらないように）
+            var existing = allFiles.find(function(f) { return f.category === category && f.filename === file.name; });
+            if (existing && existing.visibility) visibility = existing.visibility;
             // 削除して再アップロード
             await fetch('/admin/api/files/' + category + '/' + encodeURIComponent(file.name), {
               method: 'DELETE',
               headers: { 'Authorization': getAuthHeader() }
             });
-            response = await fetch('/admin/api/files/' + category, {
+            response = await fetch('/admin/api/files/' + category + '?visibility=' + visibility, {
               method: 'POST',
               headers: { 'Authorization': getAuthHeader() },
               body: formData
