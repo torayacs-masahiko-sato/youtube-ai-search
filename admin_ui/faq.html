@@ -775,11 +775,17 @@
       if ((item.answer || '').trim()) {
         h += '<div class="pv-sec"><div class="pv-label">💡 回答</div><div class="pv-text">' + linkify(item.answer) + '</div></div>';
       }
-      var steps = item.steps || [], n = 0, cat = /^\s*【(.+?)】\s*$/;
-      h += '<div class="pv-sec"><div class="pv-label">✅ 手順</div>';
-      if (!steps.length) {
-        h += '<div class="pv-text" style="color:#6b7280">詳細情報がありません。</div>';
-      } else {
+      // 手順データが無い（空・空白だけの行のみも含む）FAQでは「手順」の項目自体を表示しない（お客様画面と同じ）
+      var steps = (Array.isArray(item.steps) ? item.steps : String(item.steps || '').split(/\r?\n/))
+        .filter(function(t) { return String(t == null ? '' : t).trim() !== ''; });
+      var n = 0, cat = /^\s*【(.+?)】\s*$/;
+      var hasAnswer = !!(item.answer || '').trim(), hasNote = !!(item.note || '').trim();
+      if (!steps.length && !hasAnswer && !hasNote) {
+        // 回答・手順・ヒントがすべて空のときだけ表示する
+        h += '<div class="pv-sec"><div class="pv-text" style="color:#6b7280">詳細情報がありません。</div></div>';
+      }
+      if (steps.length) {
+        h += '<div class="pv-sec"><div class="pv-label">✅ 手順</div>';
         h += '<ol class="pv-steps">';
         steps.forEach(function(t) {
           t = String(t || '');
@@ -788,9 +794,9 @@
           else { n++; h += '<li><span class="pv-num">' + n + '</span><span class="pv-st">' + linkify(t) + '</span></li>'; }
         });
         h += '</ol>';
+        h += '</div>';
       }
-      h += '</div>';
-      if ((item.note || '').trim()) {
+      if (hasNote) {
         h += '<div class="pv-sec"><div class="pv-label">📌 ワンポイントアドバイス</div><div class="pv-text pv-note">' + linkify(item.note) + '</div></div>';
       }
       var kws = item.keywords || [];
