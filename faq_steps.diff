@@ -1,0 +1,126 @@
+diff --git a/admin_ui/faq.html b/admin_ui/faq.html
+index 6a45267..a5e6aa6 100644
+--- a/admin_ui/faq.html
++++ b/admin_ui/faq.html
+@@ -775,11 +775,17 @@
+       if ((item.answer || '').trim()) {
+         h += '<div class="pv-sec"><div class="pv-label">💡 回答</div><div class="pv-text">' + linkify(item.answer) + '</div></div>';
+       }
+-      var steps = item.steps || [], n = 0, cat = /^\s*【(.+?)】\s*$/;
+-      h += '<div class="pv-sec"><div class="pv-label">✅ 手順</div>';
+-      if (!steps.length) {
+-        h += '<div class="pv-text" style="color:#6b7280">詳細情報がありません。</div>';
+-      } else {
++      // 手順データが無い（空・空白だけの行のみも含む）FAQでは「手順」の項目自体を表示しない（お客様画面と同じ）
++      var steps = (Array.isArray(item.steps) ? item.steps : String(item.steps || '').split(/\r?\n/))
++        .filter(function(t) { return String(t == null ? '' : t).trim() !== ''; });
++      var n = 0, cat = /^\s*【(.+?)】\s*$/;
++      var hasAnswer = !!(item.answer || '').trim(), hasNote = !!(item.note || '').trim();
++      if (!steps.length && !hasAnswer && !hasNote) {
++        // 回答・手順・ヒントがすべて空のときだけ表示する
++        h += '<div class="pv-sec"><div class="pv-text" style="color:#6b7280">詳細情報がありません。</div></div>';
++      }
++      if (steps.length) {
++        h += '<div class="pv-sec"><div class="pv-label">✅ 手順</div>';
+         h += '<ol class="pv-steps">';
+         steps.forEach(function(t) {
+           t = String(t || '');
+@@ -788,9 +794,9 @@
+           else { n++; h += '<li><span class="pv-num">' + n + '</span><span class="pv-st">' + linkify(t) + '</span></li>'; }
+         });
+         h += '</ol>';
++        h += '</div>';
+       }
+-      h += '</div>';
+-      if ((item.note || '').trim()) {
++      if (hasNote) {
+         h += '<div class="pv-sec"><div class="pv-label">📌 ワンポイントアドバイス</div><div class="pv-text pv-note">' + linkify(item.note) + '</div></div>';
+       }
+       var kws = item.keywords || [];
+diff --git a/frontend/index.html b/frontend/index.html
+index dcec3d7..a0b4b16 100644
+--- a/frontend/index.html
++++ b/frontend/index.html
+@@ -564,6 +564,11 @@
+     }
+ 
+     /* Note section */
++    /* 手順を表示しないFAQでは、余白が空きすぎないようにする */
++    .lb-faq-body.no-steps .lb-answer-section { margin-bottom: 0; }
++    .lb-faq-body.no-steps.no-answer .lb-note-section { margin-top: 0; }
++    .lb-empty-text { font-size: 14px; color: var(--text-muted); }
++
+     .lb-note-section {
+       margin-top: 20px;
+       padding: 16px;
+@@ -1011,8 +1016,13 @@
+           <div class="lb-answer-label">💡 回答</div>
+           <div class="lb-answer-text" id="lbAnswerText"></div>
+         </div>
+-        <div class="lb-steps-label">✅ 手順</div>
+-        <ol class="lb-steps" id="lbSteps"></ol>
++        <!-- 手順（手順データが無いFAQでは項目ごと表示しない） -->
++        <div class="lb-steps-section" id="lbStepsSection">
++          <div class="lb-steps-label">✅ 手順</div>
++          <ol class="lb-steps" id="lbSteps"></ol>
++        </div>
++        <!-- 回答・手順・ヒントがすべて空のときだけ表示する -->
++        <div class="lb-empty-text" id="lbEmptyText" style="display:none;">詳細情報がありません。</div>
+         <div class="lb-note-section" id="lbNoteSection" style="display:none;">
+           <div class="lb-note-label">💡 ヒント</div>
+           <div class="lb-note-text" id="lbNoteText"></div>
+@@ -1514,12 +1524,15 @@
+     // 【】で囲まれた行は分類見出しとして扱い、番号を振らない。
+     // 分類見出しの直後から番号を1にリセットして付番する
+     // （同一手順内に複数の分類見出しがあれば、その都度1から付番）。
+-    var steps = item.steps || [];
++    // 手順データが無い（空・空白だけの行のみも含む）FAQでは、「手順」の項目自体を表示しない。
++    var steps = normalizeSteps(item.steps);
+     var stepsEl = document.getElementById('lbSteps');
++    var hasSteps = steps.length > 0;
+     stepsEl.innerHTML = '';
+-    if (steps.length === 0) {
+-      stepsEl.innerHTML = '<li><span class="lb-step-text">詳細情報がありません。</span></li>';
+-    } else {
++    document.getElementById('lbStepsSection').style.display = hasSteps ? '' : 'none';
++    var faqBody = document.querySelector('#faqLightbox .lb-faq-body');
++    if (hasSteps) { faqBody.classList.remove('no-steps'); } else { faqBody.classList.add('no-steps'); }   // 古いブラウザ対策でtoggleの第2引数は使わない
++    if (hasSteps) {
+       var stepNumber = 0;
+       var categoryPattern = /^\s*【(.+?)】\s*$/;
+ 
+@@ -1548,18 +1561,33 @@
+     // ワンポイントアドバイスの表示
+     var noteSection = document.getElementById('lbNoteSection');
+     var noteText = document.getElementById('lbNoteText');
+-    if (item.note && item.note.trim()) {
++    var hasNote = !!(item.note && item.note.trim());
++    if (hasNote) {
+       noteText.innerHTML = linkify(item.note);
+       noteSection.style.display = 'block';
+     } else {
+       noteSection.style.display = 'none';
+     }
+ 
++    // 回答・手順・ヒントがすべて無い場合だけ「詳細情報がありません。」を表示（空の画面にしない）
++    var hasAnswer = !!(item.answer && item.answer.trim());
++    if (hasAnswer) { faqBody.classList.remove('no-answer'); } else { faqBody.classList.add('no-answer'); }
++    document.getElementById('lbEmptyText').style.display = (!hasAnswer && !hasSteps && !hasNote) ? 'block' : 'none';
++
+     document.getElementById('faqLightbox').classList.add('active');
+     document.body.style.overflow = 'hidden';
+   }
+ 
+   
++  // 手順データを「表示する行の配列」にそろえる。
++  // 配列でない場合（改行区切りの文字列など）にも対応し、空・空白だけの行は除く。
++  function normalizeSteps(steps) {
++    if (!steps) return [];
++    var list = Array.isArray(steps) ? steps : String(steps).split(/\r?\n/);
++    return list.map(function(s) { return String(s == null ? '' : s); })
++               .filter(function(s) { return s.trim() !== ''; });
++  }
++
+   function closeFaqLb() {
+     document.getElementById('faqLightbox').classList.remove('active');
+     document.body.style.overflow = '';
