@@ -1801,8 +1801,17 @@ async def list_faq_items(offset: int = 0, limit: int = 50, q: str = ""):
     
     total = len(items)
     page_items = items[offset:offset + limit]
-    
-    return {"items": page_items, "has_more": (offset + limit) < total, "total": total}
+
+    # 画面上部の件数表示用（絞り込みに関係なく、登録されている全FAQの言語別件数）
+    all_items = state.faq_items_flat
+    lang_counts = {
+        "total": len(all_items),
+        "ja": sum(1 for it in all_items if it.get("language") == "ja"),
+        "en": sum(1 for it in all_items if it.get("language") == "en"),
+    }
+    lang_counts["none"] = lang_counts["total"] - lang_counts["ja"] - lang_counts["en"]
+
+    return {"items": page_items, "has_more": (offset + limit) < total, "total": total, "lang_counts": lang_counts}
 
 def generate_faq_id(category: str) -> str:
     """
