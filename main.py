@@ -142,6 +142,29 @@ VIDEO_PREPARE_WAIT_SECONDS = float(os.getenv("VIDEO_PREPARE_WAIT_SECONDS", "20")
 # お客様の検索が待つのは長くても小分け1回分（数秒以内）で済む。
 _encode_lock = threading.Lock()
 
+# 検索語の意味の計算（AIモデル）の結果を、少しの間覚えて使い回す。
+# なぜ: FAQ検索と動画検索は同じ検索語を同じ形で計算しているため、1回の検索でモデルが2回動いていた。
+#       「次へ」でページを送る時も同じ計算をやり直していた。モデルの計算が検索でいちばん時間がかかる。
+# 最大 QUERY_EMBED_CACHE_SIZE 件（1件 数KB）。モデルを入れ替えた時は別物として扱う。
+from collections import OrderedDict
+QUERY_EMBED_CACHE_SIZE = 512
+_query_embed_cache: "OrderedDict[Any, np.ndarray]" = OrderedDict()
+
+def encode_query(text: str) -> np.ndarray:
+    """検索語1件を計算し、長さをそろえたベクトル（1×次元）を返す。同じ検索語は前回の結果を使う。"""
+    key = (id(state.model), text)
+    with _encode_lock:
+        vec = _query_embed_cache.get(key)
+        if vec is None:
+            vec = state.model.encode([text], convert_to_numpy=True).astype(np.float32)
+            faiss.normalize_L2(vec)
+            _query_embed_cache[key] = vec
+            if len(_query_embed_cache) > QUERY_EMBED_CACHE_SIZE:
+                _query_embed_cache.popitem(last=False)
+        else:
+            _query_embed_cache.move_to_end(key)
+        return vec.copy()   # 呼び出し側で書き換えても、覚えている値が変わらないように
+
 # 静的ファイルパス（コードと同梱、デプロイ毎にリセットされる）
 frontend_path = BASE_DIR / "frontend"
 admin_path    = BASE_DIR / "admin_ui"
@@ -300,6 +323,7 @@ class AppState:
         # まとめて差し替え（検索は video_snapshot を1回読むだけなので、新旧が混ざらない）
         self.video_snapshot = (videos, chunk_map, index)
         self.videos = videos
+        start_romaji_corpus_build()   # ローマ字読み替え用の下準備を、検索の前に済ませておく
         self.text_corpus = corpus
         self.video_chunk_map = chunk_map
         self.video_embeddings = embeddings
@@ -477,6 +501,7 @@ class AppState:
 
         # まとめて差し替え
         self.faq_snapshot = (items, index)
+        start_romaji_corpus_build()   # ローマ字読み替え用の下準備を、検索の前に済ませておく
         self.faq_corpus = corpus
         self.faq_embeddings = embeddings
         self.faq_index = index
@@ -1273,9 +1298,7 @@ def video_search_core(query: str, language: Optional[str], config: Dict[str, Any
     if verbose:
         print(f"🔍 Video search: query='{query}', threshold={threshold}, config={config}")
 
-    with _encode_lock:
-        query_embedding = state.model.encode([QUERY_PREFIX + expanded_query], convert_to_numpy=True)
-    faiss.normalize_L2(query_embedding)
+    query_embedding = encode_query(QUERY_PREFIX + expanded_query)   # 同じ検索語は計算結果を使い回す
 
     # チャンク単位で検索するため、動画数ではなく総チャンク数を基準に取得件数を決定。
     # 同一動画の複数チャンクがヒットしても動画単位に集約するため、多めに取得する。
@@ -1361,58 +1384,87 @@ def video_search_core(query: str, language: Optional[str], config: Dict[str, Any
 #   → 「PD2」「IP」「PC」（読み切れない）や、FAQ・動画に実際に出てくる英単語は読み替えない。
 # かな・カタカナのどちらにするかは、FAQ・動画に出てくる方を選ぶ（どちらも無ければ「ー」入りはカタカナ）。
 # 管理画面の検索テスト・精度計測は faq_search_core / video_search_core を直接使うので、読み替えの影響を受けない。
-_romaji_corpus_cache: Dict[str, Any] = {"key": None, "spaced": "", "packed": ""}
+_romaji_corpus_cache: Dict[str, Any] = {"key": None, "ascii_words": frozenset(), "packed": ""}
+_romaji_build_lock = threading.Lock()
+_romaji_result_cache: "OrderedDict[Any, Optional[str]]" = OrderedDict()   # 判定結果（FAQ検索と動画検索で共有）
 
-def _romaji_corpus():
-    """FAQ・動画の文章をまとめた検索用の文字列（データが変わった時だけ作り直す）。
-    spaced: 英単語の区切りを見るため空白を残したもの / packed: かなの有無を見るため空白を除いたもの"""
-    faq_items = state.faq_snapshot[0] or []
-    videos = state.video_snapshot[0] or []
-    key = (id(faq_items), len(faq_items), id(videos), len(videos))
-    c = _romaji_corpus_cache
-    if c["key"] != key:
-        parts = []
-        for it in faq_items:
-            parts += [it.get("question"), it.get("answer"), it.get("note"), it.get("category")]
-            for f in ("utterances", "steps", "keywords", "tags"):
-                v = it.get(f)
-                if isinstance(v, list):
-                    parts += [x for x in v if isinstance(x, str)]
-        for v in videos:
-            parts += [v.get("title"), v.get("description"), v.get("transcript")]
-            kws = v.get("keywords")
-            if isinstance(kws, list):
-                parts += [x for x in kws if isinstance(x, str)]
-        spaced = unicodedata.normalize("NFKC", "\n".join(p for p in parts if isinstance(p, str) and p)).lower()
-        c.update(key=key, spaced=spaced, packed=re.sub(r"\s+", "", spaced))
-    return c["spaced"], c["packed"]
+def _romaji_corpus_key():
+    faq_items = state.faq_snapshot[0]
+    videos = state.video_snapshot[0]
+    return (id(faq_items), len(faq_items or ()), id(videos), len(videos or ()))
+
+def _build_romaji_corpus():
+    """FAQ・動画の文章から、読み替えの判定に使う下準備を作る（データが変わった時だけ）。
+    ascii_words: 文章に出てくる英単語の一覧（「-」でつながった語も含む） / packed: かなの有無を見るため空白を除いた全文"""
+    with _romaji_build_lock:
+        key = _romaji_corpus_key()
+        if _romaji_corpus_cache["key"] == key:
+            return
+        try:
+            parts = []
+            for it in (state.faq_snapshot[0] or []):
+                parts += [it.get("question"), it.get("answer"), it.get("note"), it.get("category")]
+                for f in ("utterances", "steps", "keywords", "tags"):
+                    v = it.get(f)
+                    if isinstance(v, list):
+                        parts += [x for x in v if isinstance(x, str)]
+            for v in (state.video_snapshot[0] or []):
+                parts += [v.get("title"), v.get("description"), v.get("transcript")]
+                kws = v.get("keywords")
+                if isinstance(kws, list):
+                    parts += [x for x in kws if isinstance(x, str)]
+            text = unicodedata.normalize("NFKC", "\n".join(p for p in parts if isinstance(p, str) and p)).lower()
+            words = set(re.findall(r"[a-z]+", text))
+            words.update(w.strip("-'") for w in re.findall(r"[a-z][a-z'\-]*[a-z]", text))
+            _romaji_corpus_cache.update(key=key, ascii_words=frozenset(words), packed=re.sub(r"\s+", "", text))
+            _romaji_result_cache.clear()
+            print(f"🔤 Romaji corpus ready: {len(words)} words")
+        except Exception as e:
+            print(f"⚠️ Romaji corpus build failed: {e}")
+
+def start_romaji_corpus_build():
+    """データを読み込んだ直後に、別スレッドで下準備を作る（検索の応答を待たせないため）"""
+    threading.Thread(target=_build_romaji_corpus, daemon=True).start()
 
 def romaji_fallback_query(query: str, language: Optional[str]) -> Optional[str]:
     """読み替えて検索すべき時は、読み替え後の検索語を返す。読み替えない時は None。
-    失敗しても検索自体は止めない（読み替えなしで続ける）。"""
+    下準備ができていない間（データ読み込みの直後の数秒）は読み替えない。失敗しても検索自体は止めない。"""
     try:
         if (language or "ja") != "ja":
             return None
         pairs = romaji.romaji_words(query)
         if not pairs:
             return None
-        spaced, packed = _romaji_corpus()
-        if not packed:
+        c = _romaji_corpus_cache
+        if c["key"] != _romaji_corpus_key():
+            start_romaji_corpus_build()
             return None
-        out = []
-        for word, hira in pairs:
-            # その英字の語が FAQ・動画に単語として出てくるなら、お客様はその英字で探している可能性があるので読み替えない
-            if re.search(r"(?<![a-z])" + re.escape(word) + r"(?![a-z])", spaced):
-                return None
-            kata = romaji.to_katakana(hira)
-            if kata in packed and hira not in packed:
-                out.append(kata)
-            elif hira in packed and kata not in packed:
-                out.append(hira)
-            else:
-                out.append(kata if "ー" in hira else hira)
-        converted = " ".join(out)
-        print(f"🔤 Romaji fallback: '{query}' -> '{converted}'")
+        ck = (c["key"], query)
+        if ck in _romaji_result_cache:
+            return _romaji_result_cache[ck]
+        ascii_words, packed = c["ascii_words"], c["packed"]
+        converted = None
+        if packed:
+            out = []
+            for word, hira in pairs:
+                # その英字の語が FAQ・動画に単語として出てくるなら、お客様はその英字で探している可能性があるので読み替えない
+                if word.strip("-'") in ascii_words:
+                    out = None
+                    break
+                kata = romaji.to_katakana(hira)
+                k_in, h_in = kata in packed, hira in packed
+                if k_in and not h_in:
+                    out.append(kata)
+                elif h_in and not k_in:
+                    out.append(hira)
+                else:
+                    out.append(kata if "ー" in hira else hira)
+            if out:
+                converted = " ".join(out)
+                print(f"🔤 Romaji fallback: '{query}' -> '{converted}'")
+        _romaji_result_cache[ck] = converted
+        if len(_romaji_result_cache) > 512:
+            _romaji_result_cache.popitem(last=False)
         return converted
     except Exception as e:
         print(f"⚠️ Romaji fallback skipped: {e}")
@@ -1598,9 +1650,7 @@ def faq_search_core(query: str, language: Optional[str], config: Dict[str, Any],
 
     normalized_query = normalize_text(query)
     expanded_query = expand_with_synonyms(normalized_query, state.synonyms, language or "ja")
-    with _encode_lock:
-        query_embedding = state.model.encode([QUERY_PREFIX + expanded_query], convert_to_numpy=True)
-    faiss.normalize_L2(query_embedding)
+    query_embedding = encode_query(QUERY_PREFIX + expanded_query)   # 同じ検索語は計算結果を使い回す
 
     faq_items, faq_index = state.faq_snapshot   # 作り直し中の差し替えと混ざらないよう、1回だけ読む
     if faq_index is None or not faq_items:
