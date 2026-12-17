@@ -1237,8 +1237,12 @@
     });
     input.addEventListener('compositionend', function() {
       composing = false;
-      clearBtn.style.display = input.value.trim() ? 'block' : 'none';
-      scheduleSearch();
+      var val = input.value.trim();
+      clearBtn.style.display = val ? 'block' : 'none';
+      // 変換の確定は「入力し終わった」合図なので、0.3秒待たずにすぐ検索する
+      clearTimeout(debounceTimer);
+      if (val && val === lastQuery) { resumeSearchSettle(); return; }   // 変換を取り消して元の言葉に戻った時
+      doSearch(val);
     });
 
     input.addEventListener('input', function(e) {
