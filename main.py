@@ -7,7 +7,9 @@
 
 from fastapi import FastAPI, Query, HTTPException, Depends, BackgroundTasks, UploadFile, File, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool   # boto3など処理が止まる関数を別スレッドで実行する
 from fastapi.staticfiles import StaticFiles
 import auth_utils as au  # 管理画面の多要素認証・パスワードハッシュ等（auth_utils.py）
 from contextlib import asynccontextmanager
@@ -27,6 +29,7 @@ import threading
 import ipaddress   # 社内／社外の区別（IPアドレス範囲の判定）
 import asyncio
 import video_keywords   # 動画キーワードの自動生成（video_keywords.py参照）
+import file_storage as fs   # 配布ファイルの保存先（Disk / Cloudflare R2）。file_storage.py参照
 import geo_ip   # IPアドレス→国・都道府県（検索分析の「利用地域」用。geo_ip.py参照）
 import ja_text  # 日本語解析（形態素解析）。未インストールでも起動できる作り（ja_text.py参照）
 import romaji   # ローマ字→かなの読み替え（お客様向け検索。romaji.py参照）
@@ -79,9 +82,6 @@ TEXT_EXACT_MATCH_SCORE = 0.7
 VIDEO_CHUNK_MAX_CHARS = 180   # 1チャンクあたりの最大文字数
 VIDEO_CHUNK_OVERLAP = 30      # チャンク間の重複文字数（文の境界をまたぐ内容の検索漏れを防ぐ）
 
-# ç®¡ç†è€…èªè¨¼
-ADMIN_USER = os.getenv("ADMIN_USER", "admin")
-ADMIN_PASS = os.getenv("ADMIN_PASS", "abc123")
 
 BASE_DIR = pathlib.Path(__file__).parent
 
@@ -1244,6 +1244,41 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# --------------------------------------------
+# 応答の圧縮（gzip）【段階0: 通信量の削減 2026-12】
+# --------------------------------------------
+# JSON・HTML・CSS・JSを圧縮して返し、Renderの外向き通信量を減らす。
+# ブラウザが自動で元に戻すため、画面の見た目や動きは変わらない。
+# ただし /files/（マニュアル・ツール・インストーラーの配布）は対象外にする。
+#   - ZIP・EXE・PDFなどは元々圧縮されていて、ほとんど小さくならない
+#   - 大きいファイルを毎回圧縮するとCPUを使い、検索が遅くなる恐れがある
+GZIP_MINIMUM_SIZE = 1000              # これより小さい応答は圧縮しない（圧縮の手間の方が大きいため）
+GZIP_EXCLUDE_PREFIXES = ("/files/",)  # 圧縮しないURLの先頭部分
+
+
+class SelectiveGZipMiddleware:
+    """指定したURL以外の応答をgzip圧縮するミドルウェア。
+
+    FastAPI標準のGZipMiddlewareには「除外するURL」の指定がないため、
+    URLを見て、圧縮するときだけ標準のGZipMiddlewareに渡す。
+    """
+
+    def __init__(self, app, minimum_size: int = GZIP_MINIMUM_SIZE,
+                 exclude_prefixes: tuple = GZIP_EXCLUDE_PREFIXES):
+        self.app = app
+        # compresslevel=6: 圧縮率と処理の軽さのバランスがよい値（標準の9はCPU負荷が高い）
+        self.gzip_app = GZipMiddleware(app, minimum_size=minimum_size, compresslevel=6)
+        self.exclude_prefixes = exclude_prefixes
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and str(scope.get("path", "")).startswith(self.exclude_prefixes):
+            await self.app(scope, receive, send)        # 圧縮せずにそのまま返す
+        else:
+            await self.gzip_app(scope, receive, send)   # 圧縮して返す（ブラウザがgzip対応の場合のみ）
+
+
+app.add_middleware(SelectiveGZipMiddleware)
+
 # ============================================
 # ãƒ˜ãƒ«ã‚¹ãƒã‚§ãƒƒã‚¯
 # ============================================
@@ -1470,6 +1505,13 @@ def romaji_fallback_query(query: str, language: Optional[str]) -> Optional[str]:
         print(f"⚠️ Romaji fallback skipped: {e}")
         return None
 
+
+def _without_transcript(video: Dict[str, Any]) -> Dict[str, Any]:
+    """検索結果として返す動画データから、文字起こしの全文（transcript）を除く。
+    元のデータ（state上の動画データ）は変更しない（コピーを返す）。"""
+    return {k: v for k, v in video.items() if k != "transcript"}
+
+
 @app.get("/search")
 async def search_videos(
     query: str = Query(..., min_length=1),
@@ -1503,7 +1545,11 @@ async def search_videos(
     results = video_search_core(query, language, config, offset_limit=offset + limit)
 
     total = len(results)
-    items = results[offset:offset + limit]
+    # 【段階0: 通信量の削減 2026-12】
+    # 文字起こしの全文（transcript）は検索の計算にだけ使い、画面では表示しないため返さない。
+    # 1件で数千〜数万文字あり、1回の検索で最大50件分を送っていたため通信量の大きな原因になっていた。
+    # （お客様画面・管理画面の検索テストとも transcript は使っていないことを確認済み）
+    items = [_without_transcript(v) for v in results[offset:offset + limit]]
     has_more = (offset + limit) < total
 
     if results:
@@ -4664,10 +4710,18 @@ async def get_config():
 
 
 # ============================================================
-# ファイル管理API (Persistent Disk)
+# ファイル管理API（配布ファイル）
+# 【段階1: ファイルのR2移行 2026-12】
+#   - 保存先は file_storage.py にまとめ、環境変数 FILE_STORAGE で切り替える
+#       local（既定）: これまでどおり Render の Disk（DATA_DIR/files/）
+#       r2          : Cloudflare R2。ダウンロードは R2 の一時URL（署名付きURL）から直接届き、
+#                     Render の外向き通信量にならない
+#   - FAQ に貼る URL は /files/カテゴリ/ファイル名 のまま変わらない（既存のリンクも使える）
+#   - ファイルごとに公開範囲（公開／社内限定）を設定できる。社内限定は社内ネットワークからのみ
+#   - ダウンロードを記録し、管理画面にファイルごとのダウンロード数を表示する
 # ============================================================
 
-# カテゴリとディレクトリのマッピング
+# カテゴリとディレクトリのマッピング（Disk 上のフォルダ名＝R2 上のキーの先頭部分）
 FILE_CATEGORIES = {
     "manuals":    FILES_MANUALS,
     "tools":      FILES_TOOLS,
@@ -4706,133 +4760,433 @@ MIME_TYPES = {
     ".gif":  "image/gif",
 }
 
+# 公開範囲
+VISIBILITY_LABELS = {"public": "公開", "internal": "社内限定"}
+DEFAULT_VISIBILITY = "public"   # 既存ファイル・未設定のファイルは「公開」（これまでの動きと同じ）
+
+# ファイル台帳（公開範囲など）とダウンロード記録の保存先（段階2で Supabase へ移す予定）
+FILES_META_PATH     = DATA_DIR / "files_meta.json"
+FILE_DOWNLOADS_PATH = DATA_DIR / "file_downloads.jsonl"   # 追記専用。IPアドレスは保存しない
+
+# 保存先（Disk または R2）。R2 の設定に不備があれば Disk で動かし、警告を管理画面に出す
+file_store, file_store_warning = fs.create_storage(FILES_DIR)
+print(f"📦 File storage: {file_store.label}" + (f" (bucket: {file_store.bucket})" if file_store.name == "r2" else ""))
+
+_files_meta_lock = threading.Lock()
+_downloads_lock = threading.Lock()
+
+
 def get_mime_type(filename: str) -> str:
     """ファイルのMIMEタイプを取得"""
     ext = pathlib.Path(filename).suffix.lower()
     return MIME_TYPES.get(ext, "application/octet-stream")
 
+
 def get_file_category_dir(category: str) -> pathlib.Path:
-    """カテゴリのディレクトリを取得"""
+    """カテゴリのディレクトリを取得（カテゴリ名の確認を兼ねる）"""
     if category not in FILE_CATEGORIES:
         raise HTTPException(status_code=400, detail=f"Invalid category: {category}")
     return FILE_CATEGORIES[category]
 
-@app.get("/admin/api/files", dependencies=[Depends(verify_admin)])
-async def list_files(category: str = "all"):
-    """ファイル一覧を取得"""
-    result = []
 
-    categories = FILE_CATEGORIES if category == "all" else {category: FILE_CATEGORIES.get(category)}
+def _safe_filename(filename: str) -> str:
+    """フォルダを含まないファイル名に限定する（パストラバーサル対策）。不正なら空文字"""
+    name = pathlib.Path(str(filename or "")).name
+    if not name or name.startswith(".") or name.endswith(".uploading"):
+        return ""
+    return name
+
+
+def _file_key(category: str, filename: str) -> str:
+    return f"{category}/{filename}"
+
+
+# ---- ファイル台帳（公開範囲など）----
+def _load_files_meta() -> Dict[str, Any]:
+    if not FILES_META_PATH.exists():
+        return {"files": {}}
+    try:
+        with open(FILES_META_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data.get("files"), dict):
+            data["files"] = {}
+        return data
+    except Exception as e:
+        # 読めない場合は全ファイル「公開」扱いになる。社内限定ファイルが見えてしまわないよう強く警告する
+        print(f"⚠️ files_meta.json の読み込みに失敗しました（公開範囲が既定値になります）: {e}")
+        return {"files": {}, "_load_error": str(e)}
+
+
+def _save_files_meta(meta: Dict[str, Any]) -> None:
+    meta = {k: v for k, v in meta.items() if not k.startswith("_")}
+    tmp = FILES_META_PATH.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+    tmp.replace(FILES_META_PATH)   # 書き込みが終わってから置き換える（途中で失敗しても壊れない）
+
+
+def _visibility_of(category: str, filename: str, meta: Optional[Dict[str, Any]] = None) -> str:
+    meta = meta if meta is not None else _load_files_meta()
+    v = (meta["files"].get(_file_key(category, filename)) or {}).get("visibility")
+    return v if v in VISIBILITY_LABELS else DEFAULT_VISIBILITY
+
+
+def _set_file_meta(category: str, filename: str, **fields) -> None:
+    with _files_meta_lock:
+        meta = _load_files_meta()
+        if meta.get("_load_error"):
+            raise HTTPException(500, "ファイル台帳（files_meta.json）が読めないため保存を中止しました")
+        entry = meta["files"].setdefault(_file_key(category, filename), {})
+        entry.update(fields)
+        _save_files_meta(meta)
+
+
+def _remove_file_meta(category: str, filename: str) -> None:
+    with _files_meta_lock:
+        meta = _load_files_meta()
+        if meta.get("_load_error"):
+            return
+        if meta["files"].pop(_file_key(category, filename), None) is not None:
+            _save_files_meta(meta)
+
+
+# ---- アクセス元の判定（社内限定ファイル用）----
+def _trusted_client_ip(request: Request) -> Optional[str]:
+    """公開範囲の判定に使うアクセス元IP。
+
+    Render は X-Forwarded-For を書き換えずに追記するため、先頭の値はお客様側で偽装できる。
+    そのため、Render の前段にある Cloudflare が付ける（お客様側では偽装できない）
+    CF-Connecting-IP / True-Client-IP を使う。どちらもない場合（ローカル実行など）は接続元を使う。
+    """
+    for h in ("cf-connecting-ip", "true-client-ip"):
+        v = (request.headers.get(h) or "").strip()
+        if v:
+            try:
+                return str(ipaddress.ip_address(v))
+            except ValueError:
+                pass
+    host = request.client.host if request.client else ""
+    try:
+        return str(ipaddress.ip_address(host)) if host else None
+    except ValueError:
+        return None
+
+
+def _is_internal_request(request: Request) -> bool:
+    """社内ネットワーク（管理画面で登録したIP範囲）からのアクセスか。未登録なら常に False（安全側）"""
+    nets = _load_internal_networks()
+    ip = _trusted_client_ip(request)
+    if not nets or not ip:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip)
+        return any(addr in n for n in nets if n.version == addr.version)
+    except Exception as e:
+        print(f"⚠️ Internal network check failed: {e}")
+        return False
+
+
+# ---- ダウンロード記録 ----
+_download_counts_cache: Dict[str, Any] = {"mtime": None, "counts": {}}
+
+
+def _log_file_download(category: str, filename: str, result: str, request: Request) -> None:
+    """ダウンロードを1行追記する。result: ok / denied / not_found / error（IPアドレスは保存しない）"""
+    try:
+        row = {"ts": datetime.now(timezone.utc).isoformat(), "category": category,
+               "filename": filename, "result": result,
+               "net": "in" if _is_internal_request(request) else ("out" if _load_internal_networks() else "")}
+        with _downloads_lock:
+            with open(FILE_DOWNLOADS_PATH, "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception as e:
+        print(f"⚠️ Download log write failed: {e}")   # 記録に失敗してもダウンロードは止めない
+
+
+def _download_counts() -> Dict[str, int]:
+    """ファイルごとのダウンロード数（result=ok の件数）。ファイルが更新された時だけ数え直す"""
+    try:
+        if not FILE_DOWNLOADS_PATH.exists():
+            return {}
+        mt = FILE_DOWNLOADS_PATH.stat().st_mtime
+        if mt != _download_counts_cache["mtime"]:
+            counts: Dict[str, int] = {}
+            with open(FILE_DOWNLOADS_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if r.get("result") == "ok":
+                        k = _file_key(r.get("category", ""), r.get("filename", ""))
+                        counts[k] = counts.get(k, 0) + 1
+            _download_counts_cache.update(mtime=mt, counts=counts)
+        return _download_counts_cache["counts"]
+    except Exception as e:
+        print(f"⚠️ Download log read failed: {e}")
+        return {}
+
+
+# ---- お客様向けのお知らせ画面（ダウンロードできない場合）----
+def _file_notice_page(title: str, message: str, status_code: int) -> HTMLResponse:
+    html = f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
+<style>body{{margin:0;font-family:-apple-system,"Segoe UI",Meiryo,"Yu Gothic",sans-serif;background:#f5f7fa;color:#1f2937}}
+.box{{max-width:520px;margin:12vh auto;padding:32px;background:#fff;border-top:4px solid #0066cc;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
+h1{{font-size:20px;margin:0 0 12px}}p{{line-height:1.8;margin:0}}</style></head>
+<body><div class="box"><h1>{title}</h1><p>{message}</p></div></body></html>"""
+    return HTMLResponse(html, status_code=status_code, headers={"Cache-Control": "no-store"})
+
+
+def _storage_info(request: Optional[Request] = None) -> Dict[str, Any]:
+    info = {
+        "backend": file_store.name,
+        "label": file_store.label,
+        "bucket": getattr(file_store, "bucket", None),
+        "warning": file_store_warning,
+        "url_expires_seconds": fs.url_expires_seconds() if file_store.name == "r2" else None,
+        "internal_networks_set": bool(_load_internal_networks()),
+        "r2_configured": all(fs.r2_settings_from_env()[k] for k in ("access_key_id", "secret_access_key", "bucket")),
+    }
+    if request is not None:
+        # 管理者が今いる場所が「社内」と判定されるか（社内限定ファイルの動作確認用）
+        info["you_are_internal"] = _is_internal_request(request)
+    return info
+
+
+# ---- 管理画面用API ----
+@app.get("/admin/api/files/storage", dependencies=[Depends(verify_admin)])
+async def get_file_storage_info(request: Request):
+    """保存先（Disk / R2）と設定状況"""
+    return _storage_info(request)
+
+
+@app.get("/admin/api/files", dependencies=[Depends(verify_admin)])
+async def list_files(request: Request, category: str = "all"):
+    """ファイル一覧を取得（公開範囲・ダウンロード数つき）"""
     if category != "all" and category not in FILE_CATEGORIES:
         raise HTTPException(status_code=400, detail=f"Invalid category: {category}")
+    cats = list(FILE_CATEGORIES) if category == "all" else [category]
+    meta = _load_files_meta()
+    counts = _download_counts()
+    result = []
+    for cat_key in cats:
+        try:
+            items = await run_in_threadpool(file_store.list, cat_key)
+        except fs.StorageError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+        for it in items:
+            name = it["filename"]
+            vis = _visibility_of(cat_key, name, meta)
+            result.append({
+                "category":         cat_key,
+                "category_label":   CATEGORY_LABELS.get(cat_key, cat_key),
+                "filename":         name,
+                "size":             it["size"],
+                "size_label":       _format_size(it["size"]),
+                "modified":         it["modified"],
+                "url":              f"/files/{cat_key}/{name}",
+                "mime_type":        get_mime_type(name),
+                "visibility":       vis,
+                "visibility_label": VISIBILITY_LABELS[vis],
+                "downloads":        counts.get(_file_key(cat_key, name), 0),
+            })
+    return {"files": result, "total": len(result), "storage": _storage_info(request),
+            "meta_error": meta.get("_load_error")}
 
-    for cat_key, cat_dir in categories.items():
-        if not cat_dir or not cat_dir.exists():
-            continue
-        for f in sorted(cat_dir.iterdir()):
-            if f.is_file():
-                stat = f.stat()
-                result.append({
-                    "category":      cat_key,
-                    "category_label": CATEGORY_LABELS.get(cat_key, cat_key),
-                    "filename":      f.name,
-                    "size":          stat.st_size,
-                    "size_label":    _format_size(stat.st_size),
-                    "modified":      datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
-                    "url":           f"/files/{cat_key}/{f.name}",
-                    "mime_type":     get_mime_type(f.name),
-                })
 
-    return {"files": result, "total": len(result)}
-
-@app.post("/admin/api/files/{category}", dependencies=[Depends(verify_admin)])
-async def upload_file(category: str, file: UploadFile):
-    """ファイルをアップロード"""
-    cat_dir = get_file_category_dir(category)
-
-    # ファイル名のサニタイズ（パストラバーサル対策）
-    safe_name = pathlib.Path(file.filename).name
-    if not safe_name or safe_name.startswith('.'):
+@app.post("/admin/api/files/{category}")
+async def upload_file(category: str, file: UploadFile, visibility: str = Query(DEFAULT_VISIBILITY),
+                      admin_user: str = Depends(verify_admin)):
+    """ファイルをアップロード（保存先は FILE_STORAGE の設定に従う）"""
+    get_file_category_dir(category)
+    if visibility not in VISIBILITY_LABELS:
+        raise HTTPException(status_code=400, detail=f"Invalid visibility: {visibility}")
+    safe_name = _safe_filename(file.filename)
+    if not safe_name:
         raise HTTPException(status_code=400, detail="Invalid filename")
 
-    dest = cat_dir / safe_name
-
-    # 既存ファイルのチェック
-    if dest.exists():
-        raise HTTPException(status_code=409, detail=f"File already exists: {safe_name}")
-
-    # ファイルを保存
     try:
-        with open(dest, "wb") as f:
-            while chunk := await file.read(1024 * 1024):  # 1MBずつ読み込み
-                f.write(chunk)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+        if await run_in_threadpool(file_store.exists, category, safe_name):
+            raise HTTPException(status_code=409, detail=f"File already exists: {safe_name}")
+        size = await run_in_threadpool(file_store.save, category, safe_name, file.file, get_mime_type(safe_name))
+    except fs.StorageError as e:
+        raise HTTPException(status_code=502, detail=f"Upload failed: {e}")
 
-    stat = dest.stat()
-    print(f"📤 File uploaded: {category}/{safe_name} ({_format_size(stat.st_size)})")
-
+    _set_file_meta(category, safe_name, visibility=visibility,
+                   uploaded_at=datetime.now(timezone.utc).isoformat(), uploaded_by=admin_user)
+    print(f"📤 File uploaded: {category}/{safe_name} ({_format_size(size)}, {file_store.label}, {visibility})")
     return {
-        "status":        "ok",
-        "category":      category,
-        "filename":      safe_name,
-        "size":          stat.st_size,
-        "size_label":    _format_size(stat.st_size),
-        "url":           f"/files/{category}/{safe_name}",
+        "status":     "ok",
+        "category":   category,
+        "filename":   safe_name,
+        "size":       size,
+        "size_label": _format_size(size),
+        "url":        f"/files/{category}/{safe_name}",
+        "visibility": visibility,
+        "storage":    file_store.name,
     }
+
 
 @app.delete("/admin/api/files/{category}/{filename}", dependencies=[Depends(verify_admin)])
 async def delete_file(category: str, filename: str):
     """ファイルを削除"""
-    cat_dir = get_file_category_dir(category)
-
-    # パストラバーサル対策
-    safe_name = pathlib.Path(filename).name
-    target = cat_dir / safe_name
-
-    if not target.exists():
-        raise HTTPException(status_code=404, detail="File not found")
-
-    target.unlink()
-    print(f"🗑️ File deleted: {category}/{safe_name}")
+    get_file_category_dir(category)
+    safe_name = _safe_filename(filename)
+    try:
+        if not safe_name or not await run_in_threadpool(file_store.exists, category, safe_name):
+            raise HTTPException(status_code=404, detail="File not found")
+        await run_in_threadpool(file_store.delete, category, safe_name)
+    except fs.StorageError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    _remove_file_meta(category, safe_name)
+    print(f"🗑️ File deleted: {category}/{safe_name} ({file_store.label})")
     return {"status": "ok", "deleted": safe_name}
 
-@app.get("/files/{category}/{filename}")
-async def download_file(category: str, filename: str):
-    """ファイルをダウンロード（認証不要・FAQから参照用）"""
-    if category not in FILE_CATEGORIES:
-        raise HTTPException(status_code=404, detail="Category not found")
 
-    # パストラバーサル対策
-    safe_name = pathlib.Path(filename).name
-    target = FILE_CATEGORIES[category] / safe_name
+@app.put("/admin/api/files/{category}/{filename}/visibility")
+async def set_file_visibility(category: str, filename: str, body: dict, admin_user: str = Depends(verify_admin)):
+    """公開範囲を変更する。body: {"visibility": "public" | "internal"}"""
+    get_file_category_dir(category)
+    safe_name = _safe_filename(filename)
+    vis = str((body or {}).get("visibility", ""))
+    if vis not in VISIBILITY_LABELS:
+        raise HTTPException(status_code=400, detail=f"Invalid visibility: {vis}")
+    try:
+        if not safe_name or not await run_in_threadpool(file_store.exists, category, safe_name):
+            raise HTTPException(status_code=404, detail="File not found")
+    except fs.StorageError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    _set_file_meta(category, safe_name, visibility=vis,
+                   visibility_updated_at=datetime.now(timezone.utc).isoformat(), visibility_updated_by=admin_user)
+    warning = None
+    if vis == "internal" and not _load_internal_networks():
+        warning = "社内ネットワークが未登録のため、このファイルは誰もダウンロードできません。管理画面で社内ネットワークを登録してください。"
+    print(f"🔒 File visibility: {category}/{safe_name} -> {vis} by {admin_user}")
+    return {"status": "ok", "visibility": vis, "visibility_label": VISIBILITY_LABELS[vis], "warning": warning}
 
-    if not target.exists():
+
+@app.get("/admin/api/files/{category}/{filename}/link", dependencies=[Depends(verify_admin)])
+async def get_admin_file_link(category: str, filename: str):
+    """管理者が中身を確認するためのURL（社外からでも社内限定ファイルを開けるよう、R2 では一時URLを返す）"""
+    get_file_category_dir(category)
+    safe_name = _safe_filename(filename)
+    if not safe_name:
         raise HTTPException(status_code=404, detail="File not found")
+    if file_store.name == "r2":
+        try:
+            return {"url": await run_in_threadpool(file_store.presigned_url, category, safe_name, 300)}
+        except fs.StorageError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+    return {"url": f"/files/{category}/{safe_name}"}
 
-    mime = get_mime_type(safe_name)
-    ext  = pathlib.Path(safe_name).suffix.lower()
 
-    # HTTPヘッダーはASCIIのみ許可されるため、日本語等の非ASCII文字を含む
-    # ファイル名は必ずパーセントエンコードする（RFC 5987 / filename*）
-    import urllib.parse
-    encoded_name = urllib.parse.quote(safe_name)
+# ---- Disk → R2 のコピー（移行）----
+# 手順: ① R2 の環境変数を設定（FILE_STORAGE は local のまま）→ ② 管理画面で確認してコピー
+#      → ③ FILE_STORAGE=r2 に変更して再デプロイ → ④ もう一度コピー（切り替えの間に増えたファイルの分）
+# Disk のファイルは消さない（段階2で Disk を外すまで予備として残す）。
+_migration_state: Dict[str, Any] = {"running": False, "started_at": None, "finished_at": None,
+                                    "progress": None, "result": None, "error": None}
 
-    # PDFはブラウザでインライン表示、それ以外はダウンロード
-    if ext in INLINE_MIME_TYPES:
-        disposition = f"inline; filename*=UTF-8''{encoded_name}"
-    else:
-        disposition = f"attachment; filename*=UTF-8''{encoded_name}"
 
-    def iter_file():
-        with open(target, "rb") as f:
-            while chunk := f.read(1024 * 1024):
-                yield chunk
+@app.get("/admin/api/files-migrate/plan", dependencies=[Depends(verify_admin)])
+async def plan_migrate_to_r2():
+    """Disk → R2 のコピー内容を確認する（何も変更しない）"""
+    try:
+        r2 = await run_in_threadpool(fs.create_r2_storage)
+        plan = await run_in_threadpool(fs.migrate_local_to_r2, fs.LocalFileStorage(FILES_DIR), r2,
+                                       list(FILE_CATEGORIES), get_mime_type, False)
+    except fs.StorageError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return plan
 
+
+@app.post("/admin/api/files-migrate/start")
+async def start_migrate_to_r2(admin_user: str = Depends(verify_admin)):
+    """Disk → R2 のコピーを開始する（裏で実行。進み具合は /status で確認）"""
+    if _migration_state["running"]:
+        raise HTTPException(status_code=409, detail="コピーを実行中です")
+    try:
+        r2 = fs.create_r2_storage()
+    except fs.StorageError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    def progress(i, n, item):
+        _migration_state["progress"] = {"done": i, "total": n, "current": f"{item['category']}/{item['filename']}"}
+
+    def run():
+        try:
+            res = fs.migrate_local_to_r2(fs.LocalFileStorage(FILES_DIR), r2, list(FILE_CATEGORIES),
+                                         get_mime_type, True, progress)
+            _migration_state["result"] = res
+            print(f"📦 Disk→R2 copy finished by {admin_user}: copied={res['copied']} "
+                  f"skipped={res['skipped']} failed={res['failed']}")
+        except Exception as e:
+            _migration_state["error"] = str(e)
+            print(f"⚠️ Disk→R2 copy failed: {e}")
+        finally:
+            _migration_state["running"] = False
+            _migration_state["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+    _migration_state.update(running=True, started_at=datetime.now(timezone.utc).isoformat(),
+                            finished_at=None, progress=None, result=None, error=None)
+    threading.Thread(target=run, daemon=True).start()
+    return {"status": "started"}
+
+
+@app.get("/admin/api/files-migrate/status", dependencies=[Depends(verify_admin)])
+async def status_migrate_to_r2():
+    return _migration_state
+
+
+# ---- お客様向け: ファイルのダウンロード（FAQ のリンク先）----
+@app.get("/files/{category}/{filename}")
+async def download_file(category: str, filename: str, request: Request):
+    """ファイルをダウンロード（FAQから参照用）。
+
+    公開範囲を確認してから、R2 の場合は一時URLへ案内（リダイレクト）し、Disk の場合はそのまま返す。
+    """
+    safe_name = _safe_filename(filename)
+    if category not in FILE_CATEGORIES or not safe_name:
+        return _file_notice_page("ファイルが見つかりません",
+                                 "お探しのファイルは見つかりませんでした。リンクが古い可能性があります。", 404)
+
+    # 社内限定ファイルは、社内ネットワークからのアクセスのみ許可する
+    if _visibility_of(category, safe_name) == "internal" and not _is_internal_request(request):
+        _log_file_download(category, safe_name, "denied", request)
+        return _file_notice_page("このファイルは社内限定です",
+                                 "このファイルは社内ネットワークからのみダウンロードできます。", 403)
+
+    try:
+        exists = await run_in_threadpool(file_store.exists, category, safe_name)
+    except fs.StorageError as e:
+        print(f"⚠️ File check failed: {category}/{safe_name}: {e}")
+        _log_file_download(category, safe_name, "error", request)
+        return _file_notice_page("一時的にダウンロードできません",
+                                 "ただいまファイルを取得できません。しばらくしてからもう一度お試しください。", 503)
+    if not exists:
+        _log_file_download(category, safe_name, "not_found", request)
+        return _file_notice_page("ファイルが見つかりません",
+                                 "お探しのファイルは見つかりませんでした。リンクが古い可能性があります。", 404)
+
+    _log_file_download(category, safe_name, "ok", request)
+
+    if file_store.name == "r2":
+        # R2 の一時URLへ案内する。ファイルの中身は R2 から直接届くため、Render の通信量にならない
+        try:
+            url = await run_in_threadpool(file_store.presigned_url, category, safe_name, fs.url_expires_seconds())
+        except fs.StorageError as e:
+            print(f"⚠️ Presigned URL failed: {category}/{safe_name}: {e}")
+            return _file_notice_page("一時的にダウンロードできません",
+                                     "ただいまファイルを取得できません。しばらくしてからもう一度お試しください。", 503)
+        # 一時URLは毎回作り直すため、ブラウザや途中のサーバーに案内先を保存させない
+        return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
+
+    # Disk の場合（FILE_STORAGE=local）: これまでどおり Render から配信する
     return StreamingResponse(
-        iter_file(),
-        media_type=mime,
-        headers={"Content-Disposition": disposition}
+        file_store.open_stream(category, safe_name),
+        media_type=get_mime_type(safe_name),
+        headers={"Content-Disposition": fs.content_disposition(safe_name)},
     )
 
 def _format_size(size_bytes: int) -> str:
