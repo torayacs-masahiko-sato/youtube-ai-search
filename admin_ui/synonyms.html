@@ -49,6 +49,17 @@
       border-bottom-color: var(--brand);
     }
     
+    .stats {
+      display: flex;
+      gap: 16px;
+      margin-bottom: 20px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .stats span {
+      font-weight: 600;
+      color: var(--text);
+    }
     .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
     .toolbar-title { font-size: 20px; font-weight: 700; flex: 1; }
     .btn { padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; border: none; font-family: inherit; transition: all 0.2s; }
@@ -116,6 +127,12 @@
       <button class="btn btn-outline" onclick="importSynonyms()">📤 インポート</button>
       <button class="btn btn-primary" onclick="openAddModal()">＋追加</button>
       <button class="btn btn-success" onclick="saveSynonyms()">💾 一括保存</button>
+    </div>
+
+    <div class="stats">
+      総件数: <span id="totalCount">0</span> 件　
+      日本語: <span id="jaCount">0</span> 件　
+      English: <span id="enCount">0</span> 件
     </div>
 
     <div class="lang-tabs">
@@ -207,7 +224,17 @@
       renderSynonyms();
     }
 
+    // 総件数・言語別件数（用語の数）。追加・削除するとすぐ反映される（保存前の内容も含む）
+    function updateStats() {
+      var ja = Object.keys(synonymsData.ja || {}).length;
+      var en = Object.keys(synonymsData.en || {}).length;
+      document.getElementById('totalCount').textContent = ja + en;
+      document.getElementById('jaCount').textContent = ja;
+      document.getElementById('enCount').textContent = en;
+    }
+
     function renderSynonyms() {
+      updateStats();
       var container = document.getElementById('synonymContainer');
       var langSynonyms = synonymsData[currentLang] || {};
       var terms = Object.keys(langSynonyms);

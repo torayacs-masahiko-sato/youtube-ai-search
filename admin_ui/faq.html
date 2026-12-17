@@ -142,6 +142,17 @@
     .kw-row { display: flex; gap: 8px; align-items: stretch; }
     .kw-row textarea { flex: 1; min-height: 56px; }
     .kw-row .btn { white-space: nowrap; }
+    .stats {
+      display: flex;
+      gap: 16px;
+      margin-bottom: 20px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .stats span {
+      font-weight: 600;
+      color: var(--text);
+    }
     /* 「参考になった／ならなかった」の件数 */
     .fb-pill { display: inline-flex; gap: 8px; font-size: 12px; white-space: nowrap; }
     .fb-pill .up { color: #0b5cad; font-weight: 700; }
@@ -313,6 +324,13 @@
       <button class="btn btn-outline" onclick="openImportModal()">📤 インポート</button>
       <button class="btn btn-danger" onclick="confirmDeleteAll()">🗑️ 一括削除</button>
       <button class="btn btn-primary" onclick="openCreateModal()">＋ 新規作成</button>
+    </div>
+
+    <div class="stats">
+      総FAQ数: <span id="totalCount">0</span> 件　
+      日本語: <span id="jaCount">0</span> 件　
+      English: <span id="enCount">0</span> 件　
+      言語未設定: <span id="noLangCount">0</span> 件
     </div>
 
     <div class="card">
@@ -506,6 +524,7 @@
         .then(function(r) { return r.json(); })
         .then(function(data) {
           allItems = data.items || [];
+          updateStats(data.lang_counts);
           renderTable(allItems);
           updateKwMissing();
           loadFeedback();
@@ -515,6 +534,19 @@
         .catch(function() {
           document.getElementById('loadingArea').innerHTML = '<p style="color:#ef4444;padding:24px;">データの読み込みに失敗しました。</p>';
         });
+    }
+
+    // 総件数・言語別件数（動画データ管理と同じ表示）。サーバーが全FAQから数えた値を使う
+    function updateStats(c) {
+      if (!c) {   // 古いサーバーの場合は、読み込んだ分から数える
+        var ja = allItems.filter(function(i) { return i.language === 'ja'; }).length;
+        var en = allItems.filter(function(i) { return i.language === 'en'; }).length;
+        c = { total: allItems.length, ja: ja, en: en, none: allItems.length - ja - en };
+      }
+      document.getElementById('totalCount').textContent = c.total;
+      document.getElementById('jaCount').textContent = c.ja;
+      document.getElementById('enCount').textContent = c.en;
+      document.getElementById('noLangCount').textContent = c.none;
     }
 
     function renderTable(items) {
@@ -775,17 +807,11 @@
       if ((item.answer || '').trim()) {
         h += '<div class="pv-sec"><div class="pv-label">💡 回答</div><div class="pv-text">' + linkify(item.answer) + '</div></div>';
       }
-      // 手順データが無い（空・空白だけの行のみも含む）FAQでは「手順」の項目自体を表示しない（お客様画面と同じ）
-      var steps = (Array.isArray(item.steps) ? item.steps : String(item.steps || '').split(/\r?\n/))
-        .filter(function(t) { return String(t == null ? '' : t).trim() !== ''; });
-      var n = 0, cat = /^\s*【(.+?)】\s*$/;
-      var hasAnswer = !!(item.answer || '').trim(), hasNote = !!(item.note || '').trim();
-      if (!steps.length && !hasAnswer && !hasNote) {
-        // 回答・手順・ヒントがすべて空のときだけ表示する
-        h += '<div class="pv-sec"><div class="pv-text" style="color:#6b7280">詳細情報がありません。</div></div>';
-      }
-      if (steps.length) {
-        h += '<div class="pv-sec"><div class="pv-label">✅ 手順</div>';
+      var steps = item.steps || [], n = 0, cat = /^\s*【(.+?)】\s*$/;
+      h += '<div class="pv-sec"><div class="pv-label">✅ 手順</div>';
+      if (!steps.length) {
+        h += '<div class="pv-text" style="color:#6b7280">詳細情報がありません。</div>';
+      } else {
         h += '<ol class="pv-steps">';
         steps.forEach(function(t) {
           t = String(t || '');
@@ -794,9 +820,9 @@
           else { n++; h += '<li><span class="pv-num">' + n + '</span><span class="pv-st">' + linkify(t) + '</span></li>'; }
         });
         h += '</ol>';
-        h += '</div>';
       }
-      if (hasNote) {
+      h += '</div>';
+      if ((item.note || '').trim()) {
         h += '<div class="pv-sec"><div class="pv-label">📌 ワンポイントアドバイス</div><div class="pv-text pv-note">' + linkify(item.note) + '</div></div>';
       }
       var kws = item.keywords || [];
