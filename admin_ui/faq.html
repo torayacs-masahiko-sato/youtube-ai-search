@@ -139,6 +139,8 @@
     .form-textarea { resize: vertical; min-height: 100px; }
     .form-hint { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
     .form-hint.ng { color: #b91c1c; }
+    .cat-row { display: flex; gap: 10px; }
+    .cat-row > div { flex: 1; min-width: 0; }
     .kw-row { display: flex; gap: 8px; align-items: stretch; }
     .kw-row textarea { flex: 1; min-height: 56px; }
     .kw-row .btn { white-space: nowrap; }
@@ -377,7 +379,25 @@
           <input type="text" id="fieldId" class="form-input" placeholder="自動採番されます（空欄でOK）" />
           <div class="form-hint" id="fieldIdHint">新規作成時は空欄にすると自動採番されます（例: カテゴリ名-001）</div>
         </div>
-        <div class="form-group">
+        <!-- 新規作成時: 顧客の声分類 → トラブル分類／ソフトカテゴリ の2段階で選ぶ（選んだ分類でIDの記号が決まる） -->
+        <div class="form-group" id="catSelectGroup" style="display:none;">
+          <div class="cat-row">
+            <div>
+              <label class="form-label">顧客の声分類 <span style="color: #dc2626;">*</span></label>
+              <select id="fieldVoice" class="form-input" onchange="onVoiceChange()">
+                <option value="">-- 選択してください --</option>
+              </select>
+            </div>
+            <div id="subCatWrap" style="display:none;">
+              <label class="form-label" id="subCatLabel">分類</label>
+              <select id="fieldSubCat" class="form-input" onchange="updateIdPreview()">
+                <option value="">-- 選択してください --</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <!-- 編集時: 従来どおりカテゴリを文字で編集する（IDは変わらない） -->
+        <div class="form-group" id="catTextGroup">
           <label class="form-label">カテゴリ</label>
           <input type="text" id="fieldCategory" class="form-input" placeholder="起動・画面" />
         </div>
@@ -490,6 +510,56 @@
 
     var allItems = [];
     var editingId = null;
+
+    // FAQ IDの命名規則（顧客の声分類 → 分類 → 記号）。サーバーの表（/admin/api/faq/id_rules）から読み込む
+    var idRules = [];
+    function loadIdRules() {
+      return fetch('/admin/api/faq/id_rules', { headers: getHeaders() })
+        .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function(d) {
+          idRules = d.groups || [];
+          var sel = document.getElementById('fieldVoice');
+          sel.innerHTML = '<option value="">-- 選択してください --</option>' +
+            idRules.map(function(g) { return '<option value="' + esc(g.voice) + '">' + esc(g.voice) + '</option>'; }).join('');
+        })
+        .catch(function(e) { showToast('分類の選択肢を読み込めませんでした: ' + e.message, 'error'); });
+    }
+    function findRuleGroup(voice) {
+      return idRules.find(function(g) { return g.voice === voice; }) || null;
+    }
+    function onVoiceChange() {
+      var g = findRuleGroup(document.getElementById('fieldVoice').value);
+      var wrap = document.getElementById('subCatWrap');
+      var sub = document.getElementById('fieldSubCat');
+      if (!g) {
+        wrap.style.display = 'none';
+        sub.innerHTML = '<option value="">-- 選択してください --</option>';
+      } else {
+        document.getElementById('subCatLabel').innerHTML = esc(g.label) + ' <span style="color: #dc2626;">*</span>';
+        sub.innerHTML = '<option value="">-- 選択してください --</option>' +
+          g.items.map(function(it) { return '<option value="' + esc(it.name) + '">' + esc(it.name) + '（' + esc(it.prefix) + '）</option>'; }).join('');
+        wrap.style.display = '';
+      }
+      updateIdPreview();
+    }
+    // 採番されるIDの目安を表示する（確定はサーバーが保存時に行う）
+    function updateIdPreview() {
+      var g = findRuleGroup(document.getElementById('fieldVoice').value);
+      var name = document.getElementById('fieldSubCat').value;
+      var hint = document.getElementById('fieldIdHint');
+      var field = document.getElementById('fieldId');
+      var it = g && g.items.find(function(x) { return x.name === name; });
+      if (!it) {
+        field.value = '';
+        hint.textContent = '顧客の声分類と' + (g ? g.label : '分類') + 'を選ぶと、保存時に「記号-連番」で自動採番されます';
+        return;
+      }
+      var re = new RegExp('^' + it.prefix + '-(\\d+)$'), max = 0;
+      allItems.forEach(function(x) { var m = (x.id || '').match(re); if (m) max = Math.max(max, parseInt(m[1], 10)); });
+      var next = String(max + 1); while (next.length < 3) next = '0' + next;
+      field.value = it.prefix + '-' + next;
+      hint.textContent = '保存時に確定します（同時に別の人が作成した場合は、次の番号になります）';
+    }
     var deletingId = null;
 
     function logout() { localStorage.removeItem('admin_auth'); window.location.href = '/admin'; }
@@ -833,11 +903,12 @@
       document.getElementById('previewModal').classList.add('active');
     }
     function previewFromForm() {
+      var creating = !editingId;
       var steps = document.getElementById('fieldSteps').value.split('\n').map(function(x) { return x.trim(); }).filter(Boolean);
       var kws = document.getElementById('fieldKeywords').value.split(/[,、，]/).map(function(x) { return x.trim(); }).filter(Boolean);
       renderPreview({
         id: document.getElementById('fieldId').value.trim(),
-        category: document.getElementById('fieldCategory').value.trim(),
+        category: creating ? document.getElementById('fieldSubCat').value : document.getElementById('fieldCategory').value.trim(),
         question: document.getElementById('fieldQuestion').value.trim(),
         answer: document.getElementById('fieldAnswer').value,
         steps: steps,
@@ -855,10 +926,13 @@
       editingId = null;
       document.getElementById('modalTitle').textContent = 'FAQ新規作成';
       document.getElementById('fieldId').value = '';
-      document.getElementById('fieldId').disabled = false;
-      document.getElementById('fieldId').placeholder = '自動採番されます（空欄でOK）';
-      document.getElementById('fieldIdHint').textContent = '空欄にすると「カテゴリ名-連番」で自動採番されます';
+      document.getElementById('fieldId').disabled = true;   // IDは命名規則どおりに自動採番する（手入力しない）
+      document.getElementById('fieldId').placeholder = '自動採番されます';
       document.getElementById('fieldCategory').value = '';
+      document.getElementById('catSelectGroup').style.display = '';
+      document.getElementById('catTextGroup').style.display = 'none';
+      document.getElementById('fieldVoice').value = '';
+      onVoiceChange();
       document.getElementById('fieldLanguage').value = '';
       document.getElementById('fieldQuestion').value = '';
       document.getElementById('fieldAnswer').value = '';
@@ -879,6 +953,8 @@
       document.getElementById('fieldId').value = item.id || '';
       document.getElementById('fieldId').disabled = true;
       document.getElementById('fieldIdHint').textContent = '編集時はIDを変更できません';
+      document.getElementById('catSelectGroup').style.display = 'none';
+      document.getElementById('catTextGroup').style.display = '';
       document.getElementById('fieldCategory').value = item.category || '';
       document.getElementById('fieldLanguage').value = item.language || '';
       document.getElementById('fieldQuestion').value = item.question || '';
@@ -900,6 +976,19 @@
     function saveFaq() {
       var id = document.getElementById('fieldId').value.trim();
       var category = document.getElementById('fieldCategory').value.trim();
+      var voice = '';
+      if (!editingId) {
+        // 新規作成: 2段階の選択から分類を決める。IDはサーバーが命名規則で採番するので送らない
+        voice = document.getElementById('fieldVoice').value;
+        category = document.getElementById('fieldSubCat').value;
+        var grp = findRuleGroup(voice);
+        if (!voice) { showToast('顧客の声分類を選択してください', 'error'); return; }
+        if (!category) { showToast((grp ? grp.label : '分類') + 'を選択してください', 'error'); return; }
+        id = '';
+      } else {
+        var cur = allItems.find(function(i) { return i.id === editingId; });
+        voice = (cur && cur.voice_category) || '';   // 編集で保存しても顧客の声分類が消えないように引き継ぐ
+      }
       var language = document.getElementById('fieldLanguage').value;
       var question = document.getElementById('fieldQuestion').value.trim();
       var answer = document.getElementById('fieldAnswer').value.trim();
@@ -923,6 +1012,7 @@
         keywords: keywords, 
         utterances: [question] 
       };
+      if (voice) { itemData.voice_category = voice; }
       // IDが入力されている場合のみ付与（空欄なら自動採番に任せる）
       if (id) { itemData.id = id; }
       if (editingId) { itemData.id = editingId; }
@@ -1025,6 +1115,7 @@
     document.getElementById('deleteModal').addEventListener('click', function(e) { if (e.target === this) closeDeleteModal(); });
     document.addEventListener('keydown', function(e) { if (e.key === 'Escape') { closePreview(); closeModal(); closeDeleteModal(); } });
 
+    loadIdRules();
     loadFaq();
   
   // ============================================
