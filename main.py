@@ -1892,6 +1892,7 @@ async def list_faq_items(offset: int = 0, limit: int = 50, q: str = ""):
             item for item in items
             if q_lower in item.get("question", "").lower()
             or q_lower in item.get("category", "").lower()
+            or q_lower in (item.get("legacy_id") or "").lower()   # ID一括変換の前のIDでも探せるように
             or any(q_lower in kw.lower() for kw in item.get("keywords", []))
         ]
     
@@ -2088,6 +2089,294 @@ async def get_faq_id_rules():
     """FAQ新規作成画面の分類の選択肢（顧客の声分類 → トラブル分類／ソフトカテゴリ）と、IDの記号"""
     return {"groups": FAQ_ID_RULES}
 
+# ------------------------------------------------------------
+# 既存FAQのID一括変換（命名規則への移行）
+#   1) export  : 旧ID・カテゴリ・質問などをCSVで出力（顧客の声分類・分類の列に分かる範囲で候補を入れる）
+#   2) preview : 記入したCSVを読み、旧ID→新IDの対応と記入漏れを返す（この時点では何も変えない）
+#   3) execute : バックアップを取ってから、FAQ本体と旧IDを使っているデータをまとめて書き換える
+#                 - faq.json（旧IDは legacy_id に残す。顧客の声分類は voice_category に入れる。カテゴリは変えない）
+#                 - search_logs.csv（FAQのクリック）/ feedback.jsonl（参考になった）/ faq_history.json / eval_cases.json
+#   連番は「今のIDの順」（数字は数として比べる: FAQ-2 → FAQ-10 の順）。
+#   すでに同じ記号の新しい形式のIDを持つFAQは、番号を変えずにそのまま使う。
+# ------------------------------------------------------------
+FAQ_MIGRATION_COLUMNS = ["旧ID", "言語", "現在のカテゴリ", "質問", "顧客の声分類", "分類"]
+FAQ_BACKUP_DIR = DATA_DIR / "backups"
+
+def _natural_key(s: str):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s or "")]
+
+def _faq_class_of_id(faq_id: str):
+    """新しい形式のID（例 T2-004）なら (記号, 番号) を返す"""
+    m = re.match(r"^([TO]\d+)-(\d+)$", faq_id or "")
+    return (m.group(1), int(m.group(2))) if m else None
+
+def _prefix_rule(prefix: str):
+    for g in FAQ_ID_RULES:
+        for it in g["items"]:
+            if it["prefix"] == prefix:
+                return g["voice"], it["name"]
+    return None
+
+def _guess_faq_class(item: dict):
+    """CSVに先に入れておく候補。分からない時は空欄（推測で埋めない）"""
+    voice, cat = (item.get("voice_category") or "").strip(), (item.get("category") or "").strip()
+    if voice and faq_id_prefix(voice, cat):
+        return voice, cat
+    cls = _faq_class_of_id(item.get("id", ""))
+    if cls and _prefix_rule(cls[0]):
+        return _prefix_rule(cls[0])
+    hits = [(g["voice"], it["name"]) for g in FAQ_ID_RULES for it in g["items"] if it["name"] == cat]
+    return hits[0] if len(hits) == 1 else ("", "")
+
+def _read_migration_csv(text: str) -> List[dict]:
+    text = text.lstrip("\ufeff")
+    rows = list(csv.reader(io.StringIO(text)))
+    if not rows:
+        raise HTTPException(400, "CSVが空です")
+    head = [h.strip() for h in rows[0]]
+    need = ["旧ID", "顧客の声分類", "分類"]
+    miss = [c for c in need if c not in head]
+    if miss:
+        raise HTTPException(400, "CSVに必要な列がありません: " + "、".join(miss) + "（出力したCSVの1行目を消さずに使ってください）")
+    idx = {c: head.index(c) for c in need}
+    out = []
+    for n, r in enumerate(rows[1:], start=2):
+        get = lambda c: (r[idx[c]].strip() if idx[c] < len(r) else "")
+        if not any(x.strip() for x in r):
+            continue
+        out.append({"line": n, "old_id": get("旧ID"), "voice": get("顧客の声分類"), "category": get("分類")})
+    return out
+
+def _plan_faq_id_migration(rows: List[dict]) -> Dict[str, Any]:
+    """CSVの内容から、旧ID→新IDの対応を作る（何も書き換えない）"""
+    items = {it.get("id"): it for it in state.faq_items_flat if it.get("id")}
+    errors, seen = [], {}
+    targets = []   # (旧ID, 記号, 顧客の声分類, 分類)
+    for r in rows:
+        oid = r["old_id"]
+        where = f"{r['line']}行目"
+        if not oid:
+            errors.append(f"{where}: 旧IDが空欄です"); continue
+        if oid not in items:
+            errors.append(f"{where}: 旧ID「{oid}」のFAQが見つかりません（削除されたか、IDが変わっています）"); continue
+        if oid in seen:
+            errors.append(f"{where}: 旧ID「{oid}」が{seen[oid]}行目と重複しています"); continue
+        seen[oid] = r["line"]
+        if not r["voice"] and not r["category"]:
+            errors.append(f"{where}: 「{oid}」の顧客の声分類・分類が空欄です"); continue
+        prefix = faq_id_prefix(r["voice"], r["category"])
+        if not prefix:
+            errors.append(f"{where}: 「{oid}」の分類「{r['voice']}／{r['category']}」が命名規則の表にありません"); continue
+        targets.append((oid, prefix, r["voice"], r["category"]))
+
+    # 番号の割り当て: 対象外のFAQと、記号が変わらないFAQの番号は使用済み
+    target_ids = {t[0] for t in targets}
+    used: Dict[str, set] = {}
+    keep = set()
+    for fid in items:
+        cls = _faq_class_of_id(fid)
+        if not cls:
+            continue
+        t = next((t for t in targets if t[0] == fid), None)
+        if fid not in target_ids or (t and t[1] == cls[0]):
+            used.setdefault(cls[0], set()).add(cls[1])
+            if t:
+                keep.add(fid)
+    mapping, rows_out = {}, []
+    next_no: Dict[str, int] = {}
+    for oid, prefix, voice, cat in sorted(targets, key=lambda t: _natural_key(t[0])):
+        if oid in keep:
+            new_id = oid
+        else:
+            n = next_no.get(prefix, 0) + 1
+            while n in used.get(prefix, set()):
+                n += 1
+            next_no[prefix] = n
+            used.setdefault(prefix, set()).add(n)
+            new_id = f"{prefix}-{n:03d}"
+        if new_id != oid:
+            mapping[oid] = new_id
+        it = items[oid]
+        rows_out.append({"old_id": oid, "new_id": new_id, "voice": voice, "category": cat,
+                         "question": it.get("question", ""), "changed": new_id != oid})
+    untouched = [fid for fid in items if fid not in target_ids]
+    sig = hashlib.sha256(json.dumps([sorted(items), rows_out], ensure_ascii=False).encode()).hexdigest()[:16]
+    return {"rows": rows_out, "mapping": mapping, "errors": errors, "untouched": sorted(untouched, key=_natural_key),
+            "token": sig, "total_faq": len(items)}
+
+def _resolve_legacy_faq_id(faq_id: str) -> str:
+    """ID変換の前に画面を開いていたお客様などから旧IDが届いた時に、新しいIDに読み替える"""
+    if not faq_id or any(f.get("id") == faq_id for f in state.faq_items_flat):
+        return faq_id
+    for f in state.faq_items_flat:
+        if f.get("legacy_id") == faq_id:
+            return f.get("id")
+    return faq_id
+
+def _rewrite_lines(path: pathlib.Path, fn) -> int:
+    """1行ずつ書き換えて保存する（一時ファイルに書いてから置き換え）。書き換えた行数を返す"""
+    if not path.exists():
+        return 0
+    changed = 0
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(path, "r", encoding="utf-8", newline="") as src, open(tmp, "w", encoding="utf-8", newline="") as dst:
+        for line in src:
+            new = fn(line)
+            if new != line:
+                changed += 1
+            dst.write(new)
+    os.replace(tmp, path)
+    return changed
+
+def _execute_faq_id_migration(plan: Dict[str, Any], changed_by: str) -> Dict[str, Any]:
+    """対応表どおりに書き換える。途中で await しないので、実行中に別の保存や記録が割り込まない"""
+    import shutil
+    mapping = plan["mapping"]
+    by_old = {r["old_id"]: r for r in plan["rows"]}
+    ts = datetime.now(timezone(timedelta(hours=9))).strftime("%Y%m%d_%H%M%S")
+    bdir = FAQ_BACKUP_DIR / f"faq_id_migration_{ts}"
+    bdir.mkdir(parents=True, exist_ok=True)
+    for pth in (FAQ_PATH, SEARCH_LOG_PATH, FEEDBACK_PATH, FAQ_HISTORY_PATH, EVAL_CASES_PATH):
+        if pth.exists():
+            shutil.copy2(pth, bdir / pth.name)
+    with open(bdir / "id_mapping.json", "w", encoding="utf-8") as f:
+        json.dump(plan["rows"], f, ensure_ascii=False, indent=1)
+
+    # 1) FAQ本体
+    def lists():
+        if "faqs" in state.faq_data and isinstance(state.faq_data["faqs"], list):
+            yield state.faq_data["faqs"]
+        else:
+            for v in state.faq_data.values():
+                if isinstance(v, list):
+                    yield v
+    n_faq = 0
+    for container in lists():
+        for it in container:
+            if not isinstance(it, dict):
+                continue
+            oid = it.get("id") or it.get("faq_id")
+            r = by_old.get(oid)
+            if not r:
+                continue
+            it["voice_category"] = r["voice"]
+            if oid in mapping:
+                it.setdefault("legacy_id", oid)   # 2回目の変換でも、最初の旧IDを残す
+                if "faq_id" in it and "id" not in it:
+                    it["faq_id"] = mapping[oid]
+                else:
+                    it["id"] = mapping[oid]
+                    it.pop("faq_id", None)
+                n_faq += 1
+    save_faq_file(state.faq_data)
+
+    # 2) クリックログ（CSV: timestamp, type, query, result_id）
+    def fix_click(line):
+        try:
+            row = next(csv.reader([line]))
+        except Exception:
+            return line
+        if len(row) >= 4 and row[1].strip() == "faq" and row[3].strip() in mapping:
+            row[3] = mapping[row[3].strip()]
+            buf = io.StringIO(); csv.writer(buf).writerow(row)
+            return buf.getvalue().replace("\r\n", "\n") if not line.endswith("\r\n") else buf.getvalue()
+        return line
+    n_click = _rewrite_lines(SEARCH_LOG_PATH, fix_click)
+
+    # 3) 参考になった／ならなかった
+    def fix_fb(line):
+        try:
+            d = json.loads(line)
+        except Exception:
+            return line
+        if d.get("type") == "faq" and d.get("id") in mapping:
+            d["id"] = mapping[d["id"]]
+            return json.dumps(d, ensure_ascii=False) + "\n"
+        return line
+    n_fb = _rewrite_lines(FEEDBACK_PATH, fix_fb)
+
+    # 4) FAQの変更履歴（過去の履歴を新しいIDに付け替え、ID変更の記録を足す）
+    n_hist = 0
+    try:
+        hist = {"history": []}
+        if FAQ_HISTORY_PATH.exists():
+            with open(FAQ_HISTORY_PATH, "r", encoding="utf-8") as f:
+                hist = json.load(f)
+        for e in hist.get("history", []):
+            if e.get("faq_id") in mapping:
+                e["faq_id"] = mapping[e["faq_id"]]; n_hist += 1
+        now = datetime.now(timezone.utc).isoformat()
+        for oid, nid in mapping.items():
+            hist.setdefault("history", []).append({"faq_id": nid, "action": "id_change", "changed_by": changed_by,
+                                                   "timestamp": now, "changes": {"id": {"before": oid, "after": nid}}})
+        _write_json_atomic(FAQ_HISTORY_PATH, hist)
+    except Exception as e:
+        print(f"⚠️ FAQ history rewrite failed: {e}")
+
+    # 5) 精度計測の手動の問題（正解のFAQ）
+    n_eval = 0
+    cases = _read_json_list(EVAL_CASES_PATH)
+    for c in cases:
+        if c.get("type") == "faq" and isinstance(c.get("expected"), list):
+            new = [mapping.get(str(x), x) for x in c["expected"]]
+            if new != c["expected"]:
+                c["expected"] = new; n_eval += 1
+    if n_eval:
+        _write_json_atomic(EVAL_CASES_PATH, cases)
+
+    print(f"🔢 FAQ ID migration: faq={n_faq} click={n_click} feedback={n_fb} history={n_hist} eval={n_eval} backup={bdir}")
+    return {"faq": n_faq, "click_logs": n_click, "feedback": n_fb, "history": n_hist, "eval_cases": n_eval,
+            "backup_dir": str(bdir.relative_to(DATA_DIR)) if str(bdir).startswith(str(DATA_DIR)) else str(bdir)}
+
+@app.get("/admin/api/faq/id_migration/export", dependencies=[Depends(verify_admin)])
+async def export_faq_id_migration():
+    """ID一括変換用のCSV（Excelで開けるよう BOM付きUTF-8）。今のIDの順に並べる"""
+    await state.ensure_faq_loaded()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(FAQ_MIGRATION_COLUMNS)
+    for it in sorted(state.faq_items_flat, key=lambda x: _natural_key(x.get("id", ""))):
+        voice, cat = _guess_faq_class(it)
+        w.writerow([it.get("id", ""), it.get("language", ""), it.get("category", ""),
+                    (it.get("question", "") or "").replace("\n", " "), voice, cat])
+    data = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return StreamingResponse(io.BytesIO(data), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": "attachment; filename=faq_id_migration.csv"})
+
+def _decode_csv_upload(raw: bytes) -> str:
+    """ExcelでCSV保存すると Shift_JIS になることがあるので、UTF-8 → Shift_JIS(cp932) の順に読む"""
+    for enc in ("utf-8-sig", "cp932"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise HTTPException(400, "CSVの文字コードを読み取れません（UTF-8 か Shift_JIS で保存してください）")
+
+@app.post("/admin/api/faq/id_migration/preview", dependencies=[Depends(verify_admin)])
+async def preview_faq_id_migration(file: UploadFile = File(...)):
+    """記入したCSVを確認する（何も書き換えない）"""
+    await state.ensure_faq_loaded()
+    plan = _plan_faq_id_migration(_read_migration_csv(_decode_csv_upload(await file.read())))
+    out = {k: plan[k] for k in ("rows", "errors", "untouched", "token", "total_faq")}
+    out["changes"] = len(plan["mapping"])
+    return out
+
+@app.post("/admin/api/faq/id_migration/execute", dependencies=[Depends(verify_admin)])
+async def execute_faq_id_migration(background_tasks: BackgroundTasks, token: str = Query(...), file: UploadFile = File(...)):
+    """確認した内容でID一括変換を実行する。確認の後にFAQが変わっていたら実行しない"""
+    await state.ensure_faq_loaded()
+    raw = await file.read()
+    plan = _plan_faq_id_migration(_read_migration_csv(_decode_csv_upload(raw)))
+    if plan["errors"]:
+        raise HTTPException(400, "CSVに誤りがあるため実行できません（確認画面で内容を直してください）")
+    if plan["token"] != token:
+        raise HTTPException(409, "確認の後にFAQが追加・変更されたため実行を止めました。もう一度「確認」からやり直してください")
+    if not plan["mapping"] and not plan["rows"]:
+        raise HTTPException(400, "変換するFAQがありません")
+    result = _execute_faq_id_migration(plan, changed_by="admin")
+    background_tasks.add_task(reload_faq_data)
+    return {"status": "done", "result": result, "rows": plan["rows"]}
+
 @app.post("/admin/api/faq/item", dependencies=[Depends(verify_admin)])
 async def create_faq_item(item: dict, background_tasks: BackgroundTasks):
     """FAQ新規作成（管理画面）"""
@@ -2246,6 +2535,12 @@ async def import_faqs(data: dict, background_tasks: BackgroundTasks):
             normalized_item = imported_item.copy()
             if "faq_id" in normalized_item and "id" not in normalized_item:
                 normalized_item["id"] = normalized_item.pop("faq_id")
+            # ID一括変換より前に出力したファイル（旧ID）を取り込んだ時は、新しいIDのFAQを更新する（重複して増やさない）
+            new_id = _resolve_legacy_faq_id(item_id)
+            if new_id != item_id:
+                normalized_item["id"] = new_id
+                normalized_item.setdefault("legacy_id", item_id)
+                item_id = new_id
             if "answer_steps" in normalized_item and "steps" not in normalized_item:
                 normalized_item["steps"] = normalized_item.pop("answer_steps")
             
@@ -2256,6 +2551,10 @@ async def import_faqs(data: dict, background_tasks: BackgroundTasks):
                         # ファイルにキーワードが無く、既存のFAQにある場合は引き継ぐ（手で直したキーワードを消さないため）
                         if _kw_empty(normalized_item) and not _kw_empty(existing):
                             normalized_item["keywords"] = existing.get("keywords")
+                        # ID一括変換で付けた旧ID・顧客の声分類は、ファイルに無ければ引き継ぐ
+                        for _k in ("legacy_id", "voice_category"):
+                            if _k in existing and _k not in normalized_item:
+                                normalized_item[_k] = existing[_k]
                         state.faq_data["faqs"][i] = normalized_item
                         touched.append(normalized_item)
                         updated_count += 1
@@ -3348,6 +3647,8 @@ async def log_search_api(log_data: dict):
         result_type = str(log_data.get("result_type") or "")
         query       = str(log_data.get("query") or "")
         result_id   = str(log_data.get("result_id") or "")
+        if result_type == "faq":
+            result_id = _resolve_legacy_faq_id(result_id)   # ID変換の前から開いていた画面から旧IDが届いた場合
 
         with open(SEARCH_LOG_PATH, "a", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
@@ -3562,6 +3863,8 @@ async def post_feedback(body: dict, request: Request):
     try:
         kind = str(body.get("type") or "")
         item_id = str(body.get("id") or "")[:100]
+        if body.get("type") == "faq":
+            item_id = _resolve_legacy_faq_id(item_id)   # ID変換の前から開いていた画面から旧IDが届いた場合
         value = str(body.get("value") or "")
         voter = str(body.get("voter") or "")
         if kind not in ("faq", "video") or not item_id or value not in ("up", "down") or not _SID_RE.match(voter):
