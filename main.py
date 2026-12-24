@@ -1909,14 +1909,61 @@ async def list_faq_items(offset: int = 0, limit: int = 50, q: str = ""):
 
     return {"items": page_items, "has_more": (offset + limit) < total, "total": total, "lang_counts": lang_counts}
 
-def generate_faq_id(category: str) -> str:
+# ------------------------------------------------------------
+# FAQ IDの命名規則（2026-12-24〜）
+#   顧客の声分類（トラブル／操作）と、その下の分類（トラブル分類／ソフトカテゴリ）で頭の記号を決め、
+#   記号ごとに連番3桁を振る。例: トラブル＞入力機器 → T2-001, T2-002 …／操作＞GR2 → O2-001 …
+#   管理画面の選択肢もこの表から作る（/admin/api/faq/id_rules）。分類を増やす時はここに足す。
+# ------------------------------------------------------------
+FAQ_ID_RULES = [
+    {"voice": "トラブル", "label": "トラブル分類", "items": [
+        {"name": "PC、OS", "prefix": "T1"},
+        {"name": "入力機器", "prefix": "T2"},
+        {"name": "出力機器", "prefix": "T3"},
+        {"name": "インストール・Verup", "prefix": "T4"},
+        {"name": "ライセンス", "prefix": "T5"},
+        {"name": "ACSソフト", "prefix": "T6"},
+        {"name": "他社ソフト", "prefix": "T7"},
+        {"name": "その他機器", "prefix": "T8"},
+        {"name": "分類不明", "prefix": "T9"},
+    ]},
+    {"voice": "操作", "label": "ソフトカテゴリ", "items": [
+        {"name": "PM2", "prefix": "O1"},
+        {"name": "GR2", "prefix": "O2"},
+        {"name": "MR2", "prefix": "O3"},
+        {"name": "3D", "prefix": "O4"},
+        {"name": "Torso", "prefix": "O5"},
+        {"name": "MF2", "prefix": "O6"},
+        {"name": "LicenseTool", "prefix": "O7"},
+        {"name": "DownLoader", "prefix": "O8"},
+        {"name": "PLOTServer2", "prefix": "O9"},
+        {"name": "DigiServer2", "prefix": "O10"},
+        {"name": "AAV", "prefix": "O11"},
+        {"name": "HQC", "prefix": "O12"},
+        {"name": "PM2SS", "prefix": "O13"},
+        {"name": "XM", "prefix": "O14"},
+        {"name": "LM", "prefix": "O15"},
+        {"name": "その他", "prefix": "O16"},
+    ]},
+]
+
+def faq_id_prefix(voice_category: str, category: str) -> Optional[str]:
+    """顧客の声分類と分類名から、FAQ IDの頭の記号（T1〜T9／O1〜O16）を返す。表に無ければ None。"""
+    v, c = (voice_category or "").strip(), (category or "").strip()
+    for group in FAQ_ID_RULES:
+        if group["voice"] == v:
+            for it in group["items"]:
+                if it["name"] == c:
+                    return it["prefix"]
+    return None
+
+def generate_faq_id(category: str, voice_category: str = "") -> str:
     """
-    FAQ IDを自動採番する。
-    「カテゴリ名-連番3桁」形式（例: パスワード-001）で、
-    既存データと重複しない最小の連番を割り当てる。
-    カテゴリ未指定時は「FAQ-連番」形式。
+    FAQ IDを自動採番する。既存データと重複しない「記号-連番3桁」を割り当てる。
+    - 顧客の声分類＋分類が命名規則の表にある時: 「T2-001」「O10-001」形式（記号ごとに連番）
+    - それ以外（外部APIなどで分類が無い時）: 従来どおり「カテゴリ名-連番3桁」、カテゴリも無ければ「FAQ-連番」
     """
-    prefix = (category or "FAQ").strip() or "FAQ"
+    prefix = faq_id_prefix(voice_category, category) or (category or "FAQ").strip() or "FAQ"
 
     existing_ids = {f.get("id", "") for f in state.faq_items_flat}
 
@@ -1982,7 +2029,11 @@ async def _create_faq_item_internal(item: dict, changed_by: str = "admin") -> st
         if any(f.get("id") == faq_id for f in state.faq_items_flat):
             raise HTTPException(400, f"ID '{faq_id}' already exists")
     else:
-        faq_id = generate_faq_id(item.get("category", ""))
+        voice = (item.get("voice_category") or "").strip()
+        # 顧客の声分類を指定したのに、その下の分類が表に無い時は作らない（命名規則どおりに採番できないため）
+        if voice and not faq_id_prefix(voice, item.get("category", "")):
+            raise HTTPException(400, f"分類が正しくありません: 顧客の声分類「{voice}」／「{item.get('category', '')}」")
+        faq_id = generate_faq_id(item.get("category", ""), voice)
         item = dict(item)
         item["id"] = faq_id
 
@@ -2031,6 +2082,11 @@ async def _delete_faq_item_internal(item_id: str, changed_by: str = "admin"):
 
     record_faq_history(item_id, "delete", changed_by, before, None)
 
+
+@app.get("/admin/api/faq/id_rules", dependencies=[Depends(verify_admin)])
+async def get_faq_id_rules():
+    """FAQ新規作成画面の分類の選択肢（顧客の声分類 → トラブル分類／ソフトカテゴリ）と、IDの記号"""
+    return {"groups": FAQ_ID_RULES}
 
 @app.post("/admin/api/faq/item", dependencies=[Depends(verify_admin)])
 async def create_faq_item(item: dict, background_tasks: BackgroundTasks):
