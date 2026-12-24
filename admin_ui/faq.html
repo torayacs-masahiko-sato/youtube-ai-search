@@ -140,6 +140,18 @@
     .form-hint { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
     .form-hint.ng { color: #b91c1c; }
     .cat-row { display: flex; gap: 10px; }
+    /* ID一括変換 */
+    .mig-step { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+    .mig-step h4 { margin: 0 0 6px; font-size: 14px; }
+    .mig-step p { margin: 0 0 10px; font-size: 12.5px; color: var(--text-muted); line-height: 1.6; }
+    .mig-summary { font-size: 13px; margin: 8px 0; }
+    .mig-errors { background: #fef2f2; color: #991b1b; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; max-height: 160px; overflow: auto; line-height: 1.6; }
+    .mig-table-wrap { max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+    .mig-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .mig-table th, .mig-table td { padding: 6px 10px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+    .mig-table th { position: sticky; top: 0; background: var(--bg); }
+    .mig-table td.q { white-space: normal; min-width: 200px; }
+    .mig-table tr.same td { color: var(--text-muted); }
     .cat-row > div { flex: 1; min-width: 0; }
     .kw-row { display: flex; gap: 8px; align-items: stretch; }
     .kw-row textarea { flex: 1; min-height: 56px; }
@@ -324,6 +336,7 @@
       </div>
       <button class="btn btn-outline" id="kwBulkBtn" onclick="generateFaqKeywordsBulk()" title="キーワードが無いFAQすべてに、キーワードを自動で作成します">🏷️ キーワード一括作成（未作成 <span id="kwMissingCount">0</span>件）</button>
       <button class="btn btn-outline" onclick="openImportModal()">📤 インポート</button>
+      <button class="btn btn-outline" onclick="openMigModal()" title="既存のFAQのIDを、顧客の声分類ごとの命名規則（T1-001／O1-001 など）にまとめて変えます">🔢 ID一括変換</button>
       <button class="btn btn-danger" onclick="confirmDeleteAll()">🗑️ 一括削除</button>
       <button class="btn btn-primary" onclick="openCreateModal()">＋ 新規作成</button>
     </div>
@@ -364,6 +377,33 @@
   </div>
 
 
+
+  <!-- ID一括変換モーダル -->
+  <div class="modal-overlay" id="migModal">
+    <div class="modal-box" style="max-width: 820px;">
+      <div class="modal-header">
+        <div class="modal-title">FAQ ID一括変換</div>
+        <button class="modal-close" onclick="closeMigModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="mig-step">
+          <h4>1. 一覧をダウンロード</h4>
+          <p>全FAQの旧ID・カテゴリ・質問をCSVで出力します。分類が分かるものは「顧客の声分類」「分類」の列に候補を入れてあります。</p>
+          <button class="btn btn-outline" onclick="downloadMigCsv()">📥 CSVをダウンロード</button>
+        </div>
+        <div class="mig-step">
+          <h4>2. 分類を記入して確認</h4>
+          <p>Excelで「顧客の声分類」（トラブル／操作）と「分類」（トラブル分類／ソフトカテゴリの名前）を記入し、CSVで保存して選んでください。1行目と「旧ID」の列は変えないでください。行を消したFAQはIDを変えません。<br>確認ではまだ何も変わりません。</p>
+          <input type="file" id="migFile" accept=".csv" onchange="previewMig()" />
+          <div id="migResult"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" onclick="closeMigModal()">閉じる</button>
+        <button class="btn btn-primary" id="migRunBtn" onclick="runMig()" disabled>変換を実行</button>
+      </div>
+    </div>
+  </div>
 
   <!-- 編集/作成モーダル -->
   <div class="modal-overlay" id="editModal">
@@ -760,7 +800,8 @@
       var filtered = allItems.filter(function(item) {
         return (item.question || '').toLowerCase().indexOf(q) !== -1 ||
                (item.category || '').toLowerCase().indexOf(q) !== -1 ||
-               (item.id || '').toLowerCase().indexOf(q) !== -1;
+               (item.id || '').toLowerCase().indexOf(q) !== -1 ||
+               (item.legacy_id || '').toLowerCase().indexOf(q) !== -1;   // ID一括変換の前のIDでも探せる
       });
       renderTable(filtered);
     }
@@ -1227,6 +1268,97 @@
   // ============================================
   // インポート機能
   // ============================================
+  // ============================================
+  // FAQ ID一括変換（CSVで分類を記入 → 確認 → 実行）
+  // ============================================
+  var migPlan = null, migFileObj = null;
+  function authOnly() { var h = getHeaders(); delete h['Content-Type']; return h; }   // ファイル送信時は Content-Type をブラウザに任せる
+  function openMigModal() {
+    migPlan = null; migFileObj = null;
+    document.getElementById('migFile').value = '';
+    document.getElementById('migResult').innerHTML = '';
+    document.getElementById('migRunBtn').disabled = true;
+    document.getElementById('migModal').classList.add('active');
+    document.body.style.overflow = 'hidden';
+  }
+  function closeMigModal() {
+    document.getElementById('migModal').classList.remove('active');
+    document.body.style.overflow = '';
+  }
+  function saveBlob(blob, name) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
+  }
+  function downloadMigCsv() {
+    fetch('/admin/api/faq/id_migration/export', { headers: authOnly() })
+      .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
+      .then(function(b) { saveBlob(b, 'faq_id_migration.csv'); })
+      .catch(function(e) { showToast('ダウンロードに失敗しました: ' + e.message, 'error'); });
+  }
+  function migTable(rows) {
+    return '<div class="mig-table-wrap"><table class="mig-table"><thead><tr><th>旧ID</th><th>新ID</th><th>顧客の声分類</th><th>分類</th><th>質問</th></tr></thead><tbody>' +
+      rows.map(function(r) {
+        return '<tr class="' + (r.changed ? '' : 'same') + '"><td>' + esc(r.old_id) + '</td><td><strong>' + esc(r.new_id) + '</strong>' + (r.changed ? '' : '（変更なし）') +
+          '</td><td>' + esc(r.voice) + '</td><td>' + esc(r.category) + '</td><td class="q">' + esc(r.question) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+  function previewMig() {
+    var f = document.getElementById('migFile').files[0];
+    var box = document.getElementById('migResult');
+    document.getElementById('migRunBtn').disabled = true;
+    migPlan = null; migFileObj = f || null;
+    if (!f) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="mig-summary">確認中...</div>';
+    var fd = new FormData(); fd.append('file', f);
+    fetch('/admin/api/faq/id_migration/preview', { method: 'POST', headers: authOnly(), body: fd })
+      .then(function(r) { return r.json().then(function(d) { if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status)); return d; }); })
+      .then(function(d) {
+        migPlan = d;
+        var h = '<div class="mig-summary">全FAQ ' + d.total_faq + '件のうち、<strong>' + d.changes + '件のIDが変わります</strong>' +
+          '（CSVにあるもの ' + d.rows.length + '件／CSVに無くIDを変えないもの ' + d.untouched.length + '件）</div>';
+        if (d.errors.length) {
+          h += '<div class="mig-errors"><strong>次の誤りを直してから、もう一度ファイルを選んでください（' + d.errors.length + '件）</strong><br>' +
+            d.errors.map(esc).join('<br>') + '</div>';
+        }
+        if (d.rows.length) h += migTable(d.rows);
+        box.innerHTML = h;
+        document.getElementById('migRunBtn').disabled = !!d.errors.length || !d.changes;
+      })
+      .catch(function(e) { box.innerHTML = '<div class="mig-errors">' + esc(e.message) + '</div>'; });
+  }
+  function runMig() {
+    if (!migPlan || !migFileObj) return;
+    if (!confirm(migPlan.changes + '件のFAQのIDを変更します。\n実行前に自動でバックアップを取ります。よろしいですか？')) return;
+    var btn = document.getElementById('migRunBtn');
+    btn.disabled = true; btn.textContent = '実行中...';
+    var fd = new FormData(); fd.append('file', migFileObj);
+    fetch('/admin/api/faq/id_migration/execute?token=' + encodeURIComponent(migPlan.token), { method: 'POST', headers: authOnly(), body: fd })
+      .then(function(r) { return r.json().then(function(d) { if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status)); return d; }); })
+      .then(function(d) {
+        var x = d.result;
+        // 旧ID→新IDの対応表（社内での読み替え用）
+        var csv = '\ufeff旧ID,新ID,顧客の声分類,分類,質問\r\n' + d.rows.map(function(r) {
+          return [r.old_id, r.new_id, r.voice, r.category, r.question].map(function(v) { return '"' + String(v || '').replace(/"/g, '""') + '"'; }).join(',');
+        }).join('\r\n');
+        document.getElementById('migResult').innerHTML =
+          '<div class="mig-summary"><strong>✅ 変換が完了しました</strong><br>' +
+          'FAQ ' + x.faq + '件／クリックログ ' + x.click_logs + '行／評価 ' + x.feedback + '件／変更履歴 ' + x.history + '件／精度計測の問題 ' + x.eval_cases + '件 を書き換えました。<br>' +
+          'バックアップ: ' + esc(x.backup_dir) + '</div>' +
+          '<button class="btn btn-outline" id="migMapBtn">📥 旧ID→新IDの対応表をダウンロード</button>';
+        document.getElementById('migMapBtn').onclick = function() { saveBlob(new Blob([csv], { type: 'text/csv' }), 'faq_id_対応表.csv'); };
+        btn.textContent = '変換を実行';
+        migPlan = null;
+        showToast('IDの一括変換が完了しました', 'success');
+        setTimeout(loadFaq, 800);
+      })
+      .catch(function(e) {
+        btn.textContent = '変換を実行'; btn.disabled = false;
+        showToast('変換に失敗しました: ' + e.message, 'error');
+      });
+  }
+
   function openImportModal() {
     var input = document.createElement('input');
     input.type = 'file';
