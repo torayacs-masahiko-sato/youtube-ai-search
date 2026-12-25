@@ -492,6 +492,7 @@ class AppState:
                 item.get("note", ""),            # ヒント・補足情報も検索対象に
                 item.get("intent", ""),
                 item.get("category", ""),
+                item.get("legacy_category", ""),  # ID一括変換の前のカテゴリ（例「グレーディング」）も検索対象に残す
             ]
             combined = " ".join(filter(None, text_parts))
             corpus.append(normalize_text(combined))
@@ -1618,6 +1619,7 @@ async def search_faq(
                 " ".join(item.get("tags", []) or []),
                 item.get("note", "") or "",
                 item.get("category", "") or "",
+                item.get("legacy_category", "") or "",   # ID一括変換の前のカテゴリも検索対象に残す
             ]).lower()
             
             # マッチングスコアを計算
@@ -2061,6 +2063,18 @@ async def _update_faq_item_internal(item_id: str, item: dict, changed_by: str = 
 
     container, i = loc
     before = dict(container[i]) if isinstance(container[i], dict) else None
+    item = dict(item)
+    # 命名規則のID（例 T2-004）のFAQは、カテゴリ・顧客の声分類をIDの分類にそろえる
+    # （作成時に選んだ分類がIDに入っているため。編集画面や外部APIから別の値が来ても上書きする）
+    cls = _faq_class_of_id(item_id)
+    rule = _prefix_rule(cls[0]) if cls else None
+    if rule:
+        item["voice_category"], item["category"] = rule
+    # ID一括変換で付けた旧ID・旧カテゴリは、送られてこなくても消さない
+    if before:
+        for _k in ("legacy_id", "legacy_category"):
+            if _k in before and _k not in item:
+                item[_k] = before[_k]
     container[i] = item
 
     save_faq_file(state.faq_data)
@@ -2094,7 +2108,8 @@ async def get_faq_id_rules():
 #   1) export  : 旧ID・カテゴリ・質問などをCSVで出力（顧客の声分類・分類の列に分かる範囲で候補を入れる）
 #   2) preview : 記入したCSVを読み、旧ID→新IDの対応と記入漏れを返す（この時点では何も変えない）
 #   3) execute : バックアップを取ってから、FAQ本体と旧IDを使っているデータをまとめて書き換える
-#                 - faq.json（旧IDは legacy_id に残す。顧客の声分類は voice_category に入れる。カテゴリは変えない）
+#                 - faq.json（旧IDは legacy_id に残す。顧客の声分類は voice_category、カテゴリは選んだ分類名にする。
+#                   元のカテゴリは legacy_category に残し、検索の対象にも入れる）
 #                 - search_logs.csv（FAQのクリック）/ feedback.jsonl（参考になった）/ faq_history.json / eval_cases.json
 #   連番は「今のIDの順」（数字は数として比べる: FAQ-2 → FAQ-10 の順）。
 #   すでに同じ記号の新しい形式のIDを持つFAQは、番号を変えずにそのまま使う。
@@ -2260,6 +2275,10 @@ def _execute_faq_id_migration(plan: Dict[str, Any], changed_by: str) -> Dict[str
             if not r:
                 continue
             it["voice_category"] = r["voice"]
+            old_cat = (it.get("category") or "").strip()
+            if old_cat and old_cat != r["category"]:
+                it.setdefault("legacy_category", old_cat)   # 元のカテゴリ（2回目の変換でも最初の値を残す）
+            it["category"] = r["category"]                  # カテゴリは選んだ分類名（新規作成と同じ）
             if oid in mapping:
                 it.setdefault("legacy_id", oid)   # 2回目の変換でも、最初の旧IDを残す
                 if "faq_id" in it and "id" not in it:
