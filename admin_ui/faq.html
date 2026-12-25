@@ -140,6 +140,7 @@
     .form-hint { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
     .form-hint.ng { color: #b91c1c; }
     .cat-row { display: flex; gap: 10px; }
+    #fieldCategory[readonly] { background: #f3f4f6; color: #6b7280; cursor: not-allowed; }
     /* ID一括変換 */
     .mig-step { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
     .mig-step h4 { margin: 0 0 6px; font-size: 14px; }
@@ -393,7 +394,7 @@
         </div>
         <div class="mig-step">
           <h4>2. 分類を記入して確認</h4>
-          <p>Excelで「顧客の声分類」（トラブル／操作）と「分類」（トラブル分類／ソフトカテゴリの名前）を記入し、CSVで保存して選んでください。1行目と「旧ID」の列は変えないでください。行を消したFAQはIDを変えません。<br>確認ではまだ何も変わりません。</p>
+          <p>Excelで「顧客の声分類」（トラブル／操作）と「分類」（トラブル分類／ソフトカテゴリの名前）を記入し、CSVで保存して選んでください。1行目と「旧ID」の列は変えないでください。行を消したFAQはIDを変えません。<br>変換すると、カテゴリも記入した分類名に変わります（元のカテゴリは検索の対象として残します）。確認ではまだ何も変わりません。</p>
           <input type="file" id="migFile" accept=".csv" onchange="previewMig()" />
           <div id="migResult"></div>
         </div>
@@ -436,10 +437,11 @@
             </div>
           </div>
         </div>
-        <!-- 編集時: 従来どおりカテゴリを文字で編集する（IDは変わらない） -->
+        <!-- 編集時: 命名規則のIDのFAQは、作成時に選んだ分類がカテゴリ（変更不可）。古いIDのFAQは従来どおり文字で編集 -->
         <div class="form-group" id="catTextGroup">
           <label class="form-label">カテゴリ</label>
           <input type="text" id="fieldCategory" class="form-input" placeholder="起動・画面" />
+          <div class="form-hint" id="fieldCategoryHint" style="display:none;"></div>
         </div>
         <div class="form-group">
           <label class="form-label">言語 <span style="color: #dc2626;">*</span></label>
@@ -978,6 +980,7 @@
       document.getElementById('fieldCategory').value = '';
       document.getElementById('catSelectGroup').style.display = '';
       document.getElementById('catTextGroup').style.display = 'none';
+      document.getElementById('fieldCategory').readOnly = false;
       document.getElementById('fieldVoice').value = '';
       onVoiceChange();
       document.getElementById('fieldLanguage').value = '';
@@ -1002,7 +1005,18 @@
       document.getElementById('fieldIdHint').textContent = '編集時はIDを変更できません';
       document.getElementById('catSelectGroup').style.display = 'none';
       document.getElementById('catTextGroup').style.display = '';
-      document.getElementById('fieldCategory').value = item.category || '';
+      // 命名規則のID（例 T2-004）なら、IDの記号からカテゴリを決めて変更できなくする
+      var fc = document.getElementById('fieldCategory'), fch = document.getElementById('fieldCategoryHint');
+      var pm = String(item.id || '').match(/^([TO]\d+)-\d+$/), rule = null, ruleGroup = null;
+      if (pm) idRules.forEach(function(g) { g.items.forEach(function(it) { if (it.prefix === pm[1]) { rule = it; ruleGroup = g; } }); });
+      if (rule) {
+        fc.value = rule.name; fc.readOnly = true;
+        fch.textContent = ruleGroup.voice + '＞' + rule.name + '（作成時に選んだ' + ruleGroup.label + '。IDと対応しているため変更できません）';
+        fch.style.display = '';
+      } else {
+        fc.value = item.category || ''; fc.readOnly = false;
+        fch.style.display = 'none';
+      }
       document.getElementById('fieldLanguage').value = item.language || '';
       document.getElementById('fieldQuestion').value = item.question || '';
       document.getElementById('fieldAnswer').value = item.answer || '';
